@@ -79,8 +79,12 @@ struct Runner {
     struct GatheringResult {
         std::vector<Task*>  polling_tasks;
         std::vector<pollfd> polling_fds;
-        sc::time_point      now   = sc::now();
-        sc::duration        sleep = sc::duration::max();
+        sc::time_point      now; // valid only if now_valid
+        sc::duration        sleep;
+        bool                now_valid;
+
+        auto reset() -> void;
+        auto get_now() -> sc::time_point;
     };
 
     Task               root;
@@ -88,6 +92,7 @@ struct Runner {
     size_t             loop_count   = 0;
     std::vector<Task*> running_tasks;
     std::vector<bool>  objective_task_finished;
+    GatheringResult    gathering; // reused across loops to avoid allocations
 
     // private
     auto dump_task_tree(const Task& task, int depth = 0) -> void;

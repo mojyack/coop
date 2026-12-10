@@ -38,6 +38,21 @@ inline auto revents_to_io_result(const short revents) -> IOWaitResult {
 }
 } // namespace impl
 
+inline auto Runner::GatheringResult::reset() -> void {
+    polling_tasks.clear();
+    polling_fds.clear();
+    sleep     = sc::duration::max();
+    now_valid = false;
+}
+
+inline auto Runner::GatheringResult::get_now() -> sc::time_point {
+    if(!now_valid) {
+        now       = sc::now();
+        now_valid = true;
+    }
+    return now;
+}
+
 inline auto Runner::dump_task_tree(const Task& task, int depth) -> void {
     const auto indent = std::string(depth, ' ');
     std::println("{}- task={} parent={} suspend={} obj={} zombie={}", indent, (void*)&task, (void*)task.parent, task.suspend_reason.index(), task.objective_of, task.zombie);
@@ -60,12 +75,13 @@ inline auto Runner::gather_resumable_tasks(Task& task, GatheringResult& result) 
         running_tasks.push_back(&task);
         break;
     case by_timer_index: {
-        auto& timer = std::get<by_timer_index>(reason);
-        if(timer.suspend_until < result.now) {
+        auto&      timer = std::get<by_timer_index>(reason);
+        const auto now   = result.get_now();
+        if(timer.suspend_until < now) {
             reason.emplace<Running>();
             running_tasks.push_back(&task);
         } else {
-            result.sleep = std::min(result.sleep, timer.suspend_until - result.now);
+            result.sleep = std::min(result.sleep, timer.suspend_until - now);
         }
     } break;
     case by_single_event_index:
@@ -324,7 +340,8 @@ loop:
         goto loop;
     }
 
-    auto result = GatheringResult();
+    auto& result = gathering;
+    result.reset();
     gather_resumable_tasks(root, result);
     const auto timeout_ms = std::chrono::duration_cast<std::chrono::milliseconds>(result.sleep).count();
 
