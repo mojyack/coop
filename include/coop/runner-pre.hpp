@@ -1,7 +1,6 @@
 #pragma once
 #include <chrono>
 #include <coroutine>
-#include <list>
 #include <span>
 #include <thread>
 #include <variant>
@@ -11,6 +10,18 @@
 #include <winsock2.h>
 #else
 #include <poll.h>
+#endif
+
+// recycle task objects
+// define COOP_NO_TASK_POOL to allocate every task with new
+#if !defined(COOP_NO_TASK_POOL)
+#if defined(__SANITIZE_ADDRESS__)
+#define COOP_NO_TASK_POOL // keep use-after-free of tasks detectable
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define COOP_NO_TASK_POOL
+#endif
+#endif
 #endif
 
 #include "cohandle.hpp"
@@ -70,24 +81,33 @@ struct Task {
     std::coroutine_handle<> current; // innermost coroutine, which is resumed next
     Task*                   parent;
     TaskHandle*             user_handle = nullptr;
-    std::list<Task>         children;
-    size_t                  objective_of = 0;
-    SuspendReason           suspend_reason;
-    bool                    handle_owned = true;
-    bool                    zombie       = false;
-    bool                    transferring = false; // suspended to switch to `current`, resume it immediately
-    bool                    queued       = false; // in the ready queue
-    Task*                   ready_prev   = nullptr;
-    Task*                   ready_next   = nullptr;
+    // children, intrusive doubly linked list
+    Task*         first_child  = nullptr;
+    Task*         last_child   = nullptr;
+    Task*         prev_sibling = nullptr;
+    Task*         next_sibling = nullptr; // also used as free list link in Runner::free_tasks
+    size_t        objective_of = 0;
+    SuspendReason suspend_reason;
+    bool          handle_owned = true;
+    bool          zombie       = false;
+    bool          transferring = false; // suspended to switch to `current`, resume it immediately
+    bool          queued       = false; // in the ready queue
+    Task*         ready_prev   = nullptr;
+    Task*         ready_next   = nullptr;
 };
 
 struct Runner {
     // private
     using sc = std::chrono::steady_clock;
 
-    Task              root;
-    Task*             current_task = &root;
-    size_t            loop_count   = 0;
+    static constexpr auto max_free_tasks = size_t(1024);
+
+    Task  root;
+    Task* current_task = &root;
+    // recycled task objects
+    Task*             free_tasks      = nullptr;
+    size_t            free_task_count = 0;
+    size_t            loop_count      = 0;
     std::vector<bool> objective_task_finished;
     // runnable tasks, intrusive fifo
     Task*  ready_head  = nullptr;
@@ -104,6 +124,11 @@ struct Runner {
 
     // private
     auto dump_task_tree(const Task& task, int depth = 0) -> void;
+    auto allocate_task() -> Task*;
+    auto free_task(Task* task) -> void;
+    auto free_tree(Task& task) -> void;
+    auto link_child(Task& parent, Task& child) -> void;
+    auto unlink_child(Task& child) -> void;
     auto enqueue(Task& task) -> void;
     auto dequeue() -> Task*;
     auto unlink_ready(Task& task) -> void;
@@ -123,7 +148,7 @@ struct Runner {
     // coop internal
     template <CoHandleLike CoHandle>
     auto push_task(bool independent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle, size_t objective_of) -> void;
-    auto destroy_task(std::list<Task>::iterator iter) -> bool;
+    auto destroy_task(Task& task) -> bool;
     auto remove_task(Task& task) -> bool;
 
     // for awaiters
@@ -144,6 +169,11 @@ struct Runner {
     auto await(Generator generator) -> decltype(auto);
     auto cancel_task(TaskHandle& handle) -> bool;
     auto run() -> void;
+
+    Runner()                                 = default;
+    Runner(const Runner&)                    = delete;
+    auto operator=(const Runner&) -> Runner& = delete;
+    ~Runner();
 };
 
 struct RunnerGetter {

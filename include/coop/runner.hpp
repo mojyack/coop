@@ -15,21 +15,6 @@
 
 namespace coop {
 namespace impl {
-inline auto siblings(Task& task) -> std::list<Task>& {
-    return task.parent->children;
-}
-
-inline auto find_iterator(Task& child) -> decltype(Task::children)::iterator {
-    auto& children = siblings(child);
-    for(auto i = children.begin(); i != children.end(); i = std::next(i)) {
-        auto& current = *i;
-        if(&current == &child) {
-            return i;
-        }
-    }
-    return children.end();
-}
-
 inline auto revents_to_io_result(const short revents) -> IOWaitResult {
     return IOWaitResult{
         .read  = bool(revents & POLLIN),
@@ -42,9 +27,65 @@ inline auto revents_to_io_result(const short revents) -> IOWaitResult {
 inline auto Runner::dump_task_tree(const Task& task, int depth) -> void {
     const auto indent = std::string(depth, ' ');
     std::println("{}- task={} parent={} suspend={} obj={} zombie={}", indent, (void*)&task, (void*)task.parent, task.suspend_reason.index(), task.objective_of, task.zombie);
-    for(const auto& child : task.children) {
-        dump_task_tree(child, depth + 2);
+    for(auto child = task.first_child; child != nullptr; child = child->next_sibling) {
+        dump_task_tree(*child, depth + 2);
     }
+}
+
+inline auto Runner::allocate_task() -> Task* {
+#if defined(COOP_NO_TASK_POOL)
+    return new Task();
+#else
+    if(free_tasks == nullptr) {
+        return new Task();
+    }
+    const auto task = std::exchange(free_tasks, free_tasks->next_sibling);
+    free_task_count -= 1;
+    *task = Task();
+    return task;
+#endif
+}
+
+inline auto Runner::free_task(Task* const task) -> void {
+#if defined(COOP_NO_TASK_POOL)
+    delete task;
+#else
+    if(free_task_count >= max_free_tasks) {
+        delete task;
+        return;
+    }
+    task->next_sibling = std::exchange(free_tasks, task);
+    free_task_count += 1;
+#endif
+}
+
+inline auto Runner::free_tree(Task& task) -> void {
+    for(auto child = task.first_child; child != nullptr;) {
+        const auto next = child->next_sibling;
+        free_tree(*child);
+        delete child;
+        child = next;
+    }
+}
+
+inline auto Runner::link_child(Task& parent, Task& child) -> void {
+    child.parent       = &parent;
+    child.prev_sibling = parent.last_child;
+    child.next_sibling = nullptr;
+    if(parent.last_child != nullptr) {
+        parent.last_child->next_sibling = &child;
+    } else {
+        parent.first_child = &child;
+    }
+    parent.last_child = &child;
+}
+
+inline auto Runner::unlink_child(Task& child) -> void {
+    auto& parent                                                                            = *child.parent;
+    (child.prev_sibling != nullptr ? child.prev_sibling->next_sibling : parent.first_child) = child.next_sibling;
+    (child.next_sibling != nullptr ? child.next_sibling->prev_sibling : parent.last_child)  = child.prev_sibling;
+    child.prev_sibling                                                                      = nullptr;
+    child.next_sibling                                                                      = nullptr;
 }
 
 inline auto Runner::enqueue(Task& task) -> void {
@@ -83,13 +124,13 @@ inline auto Runner::unlink_ready(Task& task) -> void {
 inline auto Runner::wake(Task& task) -> void {
     task.suspend_reason.emplace<Running>();
     // tasks with children are resumed after all children finished
-    if(task.children.empty()) {
+    if(task.first_child == nullptr) {
         enqueue(task);
     }
 }
 
 inline auto Runner::on_child_removed(Task& parent) -> void {
-    if(&parent != &root && parent.children.empty() && parent.suspend_reason.index() == running_index) {
+    if(&parent != &root && parent.first_child == nullptr && parent.suspend_reason.index() == running_index) {
         enqueue(parent);
     }
 }
@@ -232,7 +273,7 @@ inline auto Runner::run_tasks() -> void {
             // done here instead of symmetric transfer, since it can overflow the stack
             // when the compiler fails to make it a tail call (e.g. -O0, sanitizers)
             goto transfer;
-        } else if(task.suspend_reason.index() == running_index && task.children.empty()) {
+        } else if(task.suspend_reason.index() == running_index && task.first_child == nullptr) {
             // yielded, or transfer interrupted by another loop
             enqueue(task);
         }
@@ -253,14 +294,13 @@ inline auto Runner::push_task(const bool independent, const bool transfer_handle
     auto& parent = independent ? root : *current_task;
     // transfer cohandle to runner if independent
     // since child task may live longer than this generator
-    auto& task = parent.children.emplace_back(Task{
-        .handle       = handle,
-        .current      = handle,
-        .parent       = &parent,
-        .user_handle  = user_handle,
-        .objective_of = objective_of,
-        .handle_owned = transfer_handle,
-    });
+    auto& task        = *allocate_task();
+    task.handle       = handle;
+    task.current      = handle;
+    task.user_handle  = user_handle;
+    task.objective_of = objective_of;
+    task.handle_owned = transfer_handle;
+    link_child(parent, task);
 
     if(transfer_handle) {
         handle = nullptr;
@@ -298,17 +338,23 @@ auto Runner::await(Generator generator) -> decltype(auto) {
     }
 }
 
-inline auto Runner::destroy_task(std::list<Task>::iterator iter) -> bool {
-    auto& task = *iter;
+inline auto Runner::destroy_task(Task& task) -> bool {
     TRACE("destroy task={} handle={}", (void*)&task, task.handle.address());
     // destroy recursively
-    for(auto c = task.children.begin(); c != task.children.end();) {
-        c = destroy_task(c) ? task.children.erase(c) : std::next(c);
+    for(auto child = task.first_child; child != nullptr;) {
+        const auto destroyed = destroy_task(*child);
+        // read next after destroy_task(), since destructors may remove other tasks
+        const auto next = child->next_sibling;
+        if(destroyed) {
+            unlink_child(*child);
+            free_task(child);
+        }
+        child = next;
     }
     if(!objective_task_finished.empty() && !task.zombie /*do not notify twice*/) {
         objective_task_finished[task.objective_of] = true;
     }
-    if(task.suspend_reason.index() == by_awaiting_index || !task.children.empty()) {
+    if(task.suspend_reason.index() == by_awaiting_index || task.first_child != nullptr) {
         // cannot destroy it for now
         task.zombie = true;
         TRACE("zombified task={}", (void*)&task);
@@ -363,11 +409,10 @@ inline auto Runner::destroy_task(std::list<Task>::iterator iter) -> bool {
 }
 
 inline auto Runner::remove_task(Task& task) -> bool {
-    const auto iter = impl::find_iterator(task);
-    ASSERT(iter != impl::siblings(task).end(), "parent={} child={}", (void*)task.parent, (void*)&task);
-    if(destroy_task(iter)) {
+    if(destroy_task(task)) {
         auto& parent = *task.parent;
-        parent.children.erase(iter);
+        unlink_child(task);
+        free_task(&task);
         on_child_removed(parent);
     }
     // dump_task_tree(root);
@@ -393,13 +438,8 @@ inline auto Runner::join(TaskHandle& handle) -> void {
     ASSERT(child.parent == &root, "task {} tried steal child task {} from another task {}", (void*)current_task, (void*)handle.task, (void*)handle.task->parent);
 
     // transfer task object
-    auto& new_sib = current_task->children;
-    auto& old_sib = impl::siblings(child);
-    auto  iter    = impl::find_iterator(child);
-    ASSERT(iter != old_sib.end(), "parent={} child={}", (void*)child.parent, (void*)&child);
-
-    new_sib.splice(new_sib.end(), old_sib, iter);
-    child.parent = current_task;
+    unlink_child(child);
+    link_child(*current_task, child);
 }
 
 inline auto Runner::delay(const std::chrono::steady_clock::duration duration) -> void {
@@ -454,7 +494,7 @@ inline auto Runner::run() -> void {
     DEBUG("starting mainloop depth={}", objective_task_finished.size());
 
 loop:
-    if(objective_task_finished.size() == 1 ? /*root loop*/ root.children.empty() : /*derived loop*/ objective_task_finished.back()) {
+    if(objective_task_finished.size() == 1 ? /*root loop*/ root.first_child == nullptr : /*derived loop*/ objective_task_finished.back()) {
         DEBUG("mainloop finished depth={}", objective_task_finished.size());
         current_task = orig_current_task;
         objective_task_finished.pop_back();
@@ -495,6 +535,14 @@ loop:
     DEBUG("sleeping {}", sleep);
     std::this_thread::sleep_for(sleep);
     goto loop;
+}
+
+inline Runner::~Runner() {
+    // coroutines of remaining tasks are not destroyed, same as before
+    free_tree(root);
+    while(free_tasks != nullptr) {
+        delete std::exchange(free_tasks, free_tasks->next_sibling);
+    }
 }
 } // namespace coop
 
