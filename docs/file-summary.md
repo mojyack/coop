@@ -1,6 +1,7 @@
 # core
 - cohandle      `std::coroutine_handle<>` abstraction
 - promise       coroutine promise
+- frame-cache   per-thread allocator for coroutine frames
 - generator     return value of async functions, which generates promise
 - runner        task scheduler
 - task-handle   structure for user to control spawned tasks

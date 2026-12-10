@@ -3,6 +3,7 @@
 #include <exception>
 #include <utility>
 
+#include "frame-cache.hpp"
 #include "generator.hpp"
 #include "runner-pre.hpp"
 
@@ -32,6 +33,14 @@ struct FinalAwaiter {
 struct PromiseBase {
     Runner*                 runner = nullptr;
     std::coroutine_handle<> caller; // set if this coroutine is co_awaited by another coroutine
+
+    static auto operator new(const size_t size) -> void* {
+        return impl::allocate_frame(size);
+    }
+
+    static auto operator delete(void* const ptr, const size_t size) -> void {
+        impl::deallocate_frame(ptr, size);
+    }
 
     auto initial_suspend() -> std::suspend_always {
         return {};
