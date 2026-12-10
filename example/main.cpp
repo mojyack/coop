@@ -388,6 +388,9 @@ auto task_cancel_running_test() -> coop::Async<void> {
     runner.push_task(Local::fn(event, task2), &task1);
     co_await coop::sleep(delay_secs(1));
     event.notify();
+    // tasks refer to the handles
+    co_await task1.join();
+    co_await task2.join();
 
     co_return;
 }
@@ -480,11 +483,13 @@ auto io_not_starved_test() -> coop::Async<void> {
             co_await coop::yield();
         }
     };
-    auto check = TimeChecker();
-    (co_await coop::reveal_runner())->push_task(busy());
+    auto check       = TimeChecker();
+    auto busy_handle = coop::TaskHandle();
+    (co_await coop::reveal_runner())->push_task(busy(), &busy_handle);
     co_await thread.run([]() { std::this_thread::sleep_for(delay_secs(1)); });
     done = true;
     ensure(check.test_elapsed(1));
+    co_await busy_handle.join(); // busy refers to done
     co_return;
 }
 
