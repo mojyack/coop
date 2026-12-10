@@ -1,6 +1,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <vector>
 
 // #define COOP_DEBUG
 // #define COOP_TRACE
@@ -675,6 +677,34 @@ auto task_injector_test() -> coop::Async<void> {
     co_return;
 }
 
+auto task_injector_multi_thread_test() -> coop::Async<void> {
+    constexpr auto num_threads = 4;
+    constexpr auto num_tasks   = 1000;
+
+    auto& runner   = *co_await coop::reveal_runner();
+    auto  injector = coop::TaskInjector(runner);
+    auto  count    = 0; // modified only in the runner thread
+    auto  threads  = std::vector<std::thread>();
+    for(auto i = 0; i < num_threads; i += 1) {
+        threads.emplace_back([&injector, &count]() {
+            for(auto i = 0; i < num_tasks; i += 1) {
+                injector.inject_task([&count]() -> coop::Async<void> {
+                    count += 1;
+                    co_return;
+                }());
+            }
+        });
+    }
+
+    auto joiner = coop::Thread();
+    co_await joiner.run([&threads]() {
+        for(auto& thread : threads) {
+            thread.join();
+        }
+    });
+    ensure(count == num_threads * num_tasks);
+}
+
 auto select_test() -> coop::Async<void> {
     static const auto task = [](int n) -> coop::Async<void> {
         co_await coop::sleep(delay_secs(n));
@@ -886,6 +916,7 @@ const auto tests = std::array{
     test(mutex),
     test(blocker),
     test(task_injector),
+    test(task_injector_multi_thread),
     test(select),
     test(zombie_not_resumed),
     test(exit_hook),
