@@ -51,6 +51,15 @@ auto raw_loop() -> RawCoroutine {
     }
 }
 
+[[gnu::noinline]] auto plain_func() -> void {
+    sink += 1;
+}
+
+[[gnu::noinline]] auto raw_trivial() -> RawCoroutine {
+    sink += 1;
+    co_return;
+}
+
 auto yielder(const size_t n) -> coop::Async<void> {
     for(auto i = 0uz; i < n; i += 1) {
         sink += 1;
@@ -77,6 +86,25 @@ auto raw_resume_bench(coop::Runner& /*runner*/) -> size_t {
         coro.handle.resume();
     }
     coro.handle.destroy();
+    return n;
+}
+
+auto func_call_bench(coop::Runner& /*runner*/) -> size_t {
+    const auto n = scaled(100'000'000);
+    for(auto i = 0uz; i < n; i += 1) {
+        plain_func();
+    }
+    return n;
+}
+
+auto raw_lifecycle_bench(coop::Runner& /*runner*/) -> size_t {
+    // create + resume + destroy, lower bound of co_await
+    const auto n = scaled(10'000'000);
+    for(auto i = 0uz; i < n; i += 1) {
+        auto coro = raw_trivial();
+        coro.handle.resume();
+        coro.handle.destroy();
+    }
     return n;
 }
 
@@ -193,7 +221,9 @@ auto single_event_pingpong_bench(coop::Runner& runner) -> size_t {
 #define bench(name) \
     std::pair { #name, &name##_bench }
 const auto benches = std::array{
+    bench(func_call),
     bench(raw_resume),
+    bench(raw_lifecycle),
     bench(yield),
     bench(yield_100_tasks),
     bench(yield_10_idle),
