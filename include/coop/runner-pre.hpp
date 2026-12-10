@@ -63,7 +63,8 @@ constexpr auto by_io_index           = 4;
 constexpr auto by_awaiting_index     = 5;
 
 struct Task {
-    std::coroutine_handle<> handle;
+    std::coroutine_handle<> handle;  // outermost coroutine of this task
+    std::coroutine_handle<> current; // innermost coroutine, which is resumed next
     Task*                   parent;
     TaskHandle*             user_handle = nullptr;
     std::list<Task>         children;
@@ -71,6 +72,7 @@ struct Task {
     SuspendReason           suspend_reason;
     bool                    handle_owned = true;
     bool                    zombie       = false;
+    bool                    transferring = false; // suspended to switch to `current`, resume it immediately
 };
 
 struct Runner {

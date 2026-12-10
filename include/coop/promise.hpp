@@ -7,14 +7,37 @@
 #include "runner-pre.hpp"
 
 namespace coop {
+struct FinalAwaiter {
+    auto await_ready() const noexcept -> bool {
+        return false;
+    }
+
+    template <class Promise>
+    auto await_suspend(std::coroutine_handle<Promise> handle) const noexcept -> void {
+        auto& promise = handle.promise();
+        if(promise.caller == nullptr) {
+            // outermost coroutine of the task
+            return;
+        }
+        // let the runner resume the awaiting coroutine
+        const auto task    = promise.runner->current_task;
+        task->current      = promise.caller;
+        task->transferring = true;
+    }
+
+    auto await_resume() const noexcept -> void {
+    }
+};
+
 struct PromiseBase {
-    Runner* runner = nullptr;
+    Runner*                 runner = nullptr;
+    std::coroutine_handle<> caller; // set if this coroutine is co_awaited by another coroutine
 
     auto initial_suspend() -> std::suspend_always {
         return {};
     }
 
-    auto final_suspend() noexcept -> std::suspend_always {
+    auto final_suspend() noexcept -> FinalAwaiter {
         return {};
     }
 

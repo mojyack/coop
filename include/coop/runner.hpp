@@ -107,12 +107,19 @@ inline auto Runner::run_tasks() -> void {
             continue; // destroyed
         }
         auto& task = *std::exchange(ptr, nullptr);
-        DEBUG("resuming task={} handle={}", (void*)&task, task.handle.address());
-        current_task = &task;
-        task.handle.resume();
+        DEBUG("resuming task={} handle={} current={}", (void*)&task, task.handle.address(), task.current.address());
+    transfer:
+        current_task      = &task;
+        task.transferring = false;
+        task.current.resume();
         DEBUG("task done task={} done={} zombie={}", (void*)&task, task.handle.done(), task.zombie);
         if(task.handle.done() || task.zombie) {
             remove_task(task);
+        } else if(task.transferring && orig_loop_count == loop_count) {
+            // co_await or co_return between coroutines of this task
+            // done here instead of symmetric transfer, since it can overflow the stack
+            // when the compiler fails to make it a tail call (e.g. -O0, sanitizers)
+            goto transfer;
         }
         if(orig_loop_count != loop_count) {
             // run() called inside the handle.resume()
@@ -133,13 +140,17 @@ inline auto Runner::push_task(const bool independent, const bool transfer_handle
     // transfer cohandle to runner if independent
     // since child task may live longer than this generator
     auto& task = parent.children.emplace_back(Task{
-        .handle       = transfer_handle ? std::exchange(handle, nullptr) : handle,
+        .handle       = handle,
+        .current      = handle,
         .parent       = &parent,
         .user_handle  = user_handle,
         .objective_of = objective_of,
         .handle_owned = transfer_handle,
     });
 
+    if(transfer_handle) {
+        handle = nullptr;
+    }
     if(user_handle != nullptr) {
         *user_handle = TaskHandle{.task = &task, .runner = this, .destroyed = false};
     }

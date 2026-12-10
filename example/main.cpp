@@ -103,6 +103,28 @@ auto funccall_test() -> coop::Async<void> {
     co_return;
 }
 
+auto deep_funccall_test() -> coop::Async<void> {
+    struct Local {
+        static auto one() -> coop::Async<int> {
+            co_return 1;
+        }
+        static auto recurse(const int depth) -> coop::Async<int> {
+            if(depth == 0) {
+                co_return 0;
+            }
+            co_return co_await recurse(depth - 1) + 1;
+        }
+    };
+    // must not grow the stack
+    auto sum = 0;
+    for(auto i = 0; i < 1'000'000; i += 1) {
+        sum += co_await Local::one();
+    }
+    ensure(sum == 1'000'000);
+    ensure(co_await Local::recurse(100'000) == 100'000);
+    co_return;
+}
+
 auto dependent_task_test() -> coop::Async<void> {
     struct Local {
         static auto fn() -> coop::Async<void> {
@@ -367,6 +389,38 @@ auto nested_task_cancel_test() -> coop::Async<void> {
     co_await coop::sleep(delay_secs(1));
     task.cancel();
     event.notify();
+}
+
+auto nested_chain_cancel_test() -> coop::Async<void> {
+    struct Guard {
+        int* count;
+        ~Guard() {
+            *count += 1;
+        }
+    };
+    struct Local {
+        static auto fn(coop::SingleEvent& event, int& count, const int depth) -> coop::Async<void> {
+            auto guard = Guard{&count};
+            if(depth == 0) {
+                co_await event;
+            } else {
+                co_await fn(event, count, depth - 1);
+            }
+            fail;
+        }
+    };
+
+    auto& runner = *(co_await coop::reveal_runner());
+
+    // cancel a task suspended in nested co_await
+    auto task  = coop::TaskHandle();
+    auto event = coop::SingleEvent();
+    auto count = 0;
+    runner.push_task(Local::fn(event, count, 10), &task);
+    co_await coop::sleep(delay_secs(1));
+    ensure(count == 0);
+    task.cancel();
+    ensure(count == 11);
 }
 
 auto task_cancel_running_test() -> coop::Async<void> {
@@ -752,6 +806,7 @@ auto await_complex_cancel_test() -> coop::Async<void> {
 const auto tests = std::array{
     test(sleep),
     test(funccall),
+    test(deep_funccall),
     test(dependent_task),
     test(parallel),
     test(single_event),
@@ -761,6 +816,7 @@ const auto tests = std::array{
     test(task_cancel),
     test(task_cancel_running),
     test(nested_task_cancel),
+    test(nested_chain_cancel),
     test(task_join),
     test(io),
     test(run_thread),
