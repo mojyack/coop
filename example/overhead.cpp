@@ -179,21 +179,6 @@ auto co_await_bench(coop::Runner& runner) -> size_t {
     return n;
 }
 
-auto runner_await_bench(coop::Runner& runner) -> size_t {
-    struct Local {
-        static auto main(const size_t n) -> coop::Async<void> {
-            auto& runner = *co_await coop::reveal_runner();
-            for(auto i = 0uz; i < n; i += 1) {
-                runner.await(trivial());
-            }
-        }
-    };
-    const auto n = scaled(1'000'000);
-    runner.push_task(Local::main(n));
-    runner.run();
-    return n;
-}
-
 auto single_event_pingpong_bench(coop::Runner& runner) -> size_t {
     struct Local {
         static auto ping(coop::SingleEvent& tx, coop::SingleEvent& rx, const size_t n) -> coop::Async<void> {
@@ -231,7 +216,6 @@ const auto benches = std::array{
     bench(yield_1000_idle),
     bench(push_task),
     bench(co_await),
-    bench(runner_await),
     bench(single_event_pingpong),
 };
 } // namespace

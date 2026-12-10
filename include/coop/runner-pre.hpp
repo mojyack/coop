@@ -64,17 +64,13 @@ struct ByIO {
     size_t        index; // position in Runner::io_tasks
 };
 
-struct ByAwaiting {
-};
-
-using SuspendReason = std::variant<Running, ByTimer, BySingleEvent, ByMultiEvent, ByIO, ByAwaiting>;
+using SuspendReason = std::variant<Running, ByTimer, BySingleEvent, ByMultiEvent, ByIO>;
 
 constexpr auto running_index         = 0;
 constexpr auto by_timer_index        = 1;
 constexpr auto by_single_event_index = 2;
 constexpr auto by_multi_event_index  = 3;
 constexpr auto by_io_index           = 4;
-constexpr auto by_awaiting_index     = 5;
 
 // async cleanup registered by coop::on_exit(), see exit-hook.hpp
 struct ExitHook {
@@ -95,11 +91,11 @@ struct Task {
     Task*         last_child   = nullptr;
     Task*         prev_sibling = nullptr;
     Task*         next_sibling = nullptr; // also used as free list link in Runner::free_tasks
-    size_t        objective_of = 0;
     SuspendReason suspend_reason;
     bool          handle_owned = true;
     bool          zombie       = false;
     bool          exiting      = false; // running exit hooks, never resumed again
+    bool          destroying   = false; // the frame is being destroyed
     bool          transferring = false; // suspended to switch to `current`, resume it immediately
     bool          queued       = false; // in the ready queue
     Task*         ready_prev   = nullptr;
@@ -118,11 +114,9 @@ struct Runner {
     Task  root;
     Task* current_task = &root;
     // recycled task objects
-    Task*             free_tasks      = nullptr;
-    size_t            free_task_count = 0;
-    size_t            loop_count      = 0;
-    size_t            call_depth      = 0;
-    std::vector<bool> objective_task_finished;
+    Task*  free_tasks      = nullptr;
+    size_t free_task_count = 0;
+    size_t call_depth      = 0;
     // runnable tasks, intrusive fifo
     Task*  ready_head  = nullptr;
     Task*  ready_tail  = nullptr;
@@ -163,9 +157,9 @@ struct Runner {
 
     // coop internal
     template <CoHandleLike CoHandle>
-    auto push_task(bool independent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle, size_t objective_of) -> void;
+    auto push_task(bool independent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle) -> void;
     template <CoHandleLike CoHandle>
-    auto push_task(Task& parent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle, size_t objective_of) -> void;
+    auto push_task(Task& parent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle) -> void;
     auto add_exit_hook(ExitHook* hook) -> void;
     auto destroy_task(Task& task) -> bool;
     auto remove_task(Task& task) -> bool;
@@ -184,8 +178,6 @@ struct Runner {
     auto push_task(Generator generator, TaskHandle* user_handle = nullptr) -> void;
     template <CoGeneratorLike Generator>
     auto push_dependent_task(Generator generator) -> void;
-    template <CoGeneratorLike Generator>
-    auto await(Generator generator) -> decltype(auto);
     auto cancel_task(TaskHandle& handle) -> bool;
     auto run() -> void;
 

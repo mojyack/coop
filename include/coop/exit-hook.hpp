@@ -25,7 +25,7 @@ struct ExitHookGeneratorImpl : ExitHook {
 template <ExitHookFunction F>
 inline auto ExitHookFunctionImpl<F>::start(Runner& runner, Task& task) -> void {
     auto generator = func();
-    runner.push_task(task, true, generator.handle, nullptr, 0);
+    runner.push_task(task, true, generator.handle, nullptr);
 }
 
 template <ExitHookFunction F>
@@ -34,7 +34,7 @@ inline ExitHookFunctionImpl<F>::ExitHookFunctionImpl(F func)
 }
 
 inline auto ExitHookGeneratorImpl::start(Runner& runner, Task& task) -> void {
-    runner.push_task(task, true, generator.handle, nullptr, 0);
+    runner.push_task(task, true, generator.handle, nullptr);
 }
 
 inline ExitHookGeneratorImpl::ExitHookGeneratorImpl(CoGenerator<void> generator)

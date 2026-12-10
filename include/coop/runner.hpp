@@ -26,7 +26,7 @@ inline auto revents_to_io_result(const short revents) -> IOWaitResult {
 
 inline auto Runner::dump_task_tree(const Task& task, int depth) -> void {
     const auto indent = std::string(depth, ' ');
-    std::println("{}- task={} parent={} suspend={} obj={} zombie={}", indent, (void*)&task, (void*)task.parent, task.suspend_reason.index(), task.objective_of, task.zombie);
+    std::println("{}- task={} parent={} suspend={} zombie={} exiting={}", indent, (void*)&task, (void*)task.parent, task.suspend_reason.index(), task.zombie, task.exiting);
     for(auto child = task.first_child; child != nullptr; child = child->next_sibling) {
         dump_task_tree(*child, depth + 2);
     }
@@ -148,8 +148,8 @@ inline auto Runner::on_child_removed(Task& parent) -> void {
     }
     if(parent.zombie) {
         // a cancelled task kept only for its children, never resume it
-        // a zombie in Runner::await or the running one is removed by Runner::await's caller or run_tasks
-        if(parent.suspend_reason.index() != by_awaiting_index && &parent != current_task) {
+        // the running one is removed by run_tasks
+        if(&parent != current_task) {
             remove_task(parent);
         }
         return;
@@ -281,7 +281,6 @@ inline auto Runner::poll_io(const int timeout_ms) -> void {
 inline auto Runner::run_tasks() -> void {
     // resume at most as many tasks as queued before this call, so that yielding tasks cannot starve timers and io
     // tasks queued during this call can still be resumed in this call, if queued ones are cancelled meanwhile
-    const auto orig_loop_count = loop_count;
     for(auto n = ready_count; n > 0 && ready_head != nullptr; n -= 1) {
         auto& task = *dequeue();
         DEBUG("resuming task={} handle={} current={}", (void*)&task, task.handle.address(), task.current.address());
@@ -292,32 +291,26 @@ inline auto Runner::run_tasks() -> void {
         DEBUG("task done task={} done={} zombie={}", (void*)&task, task.handle.done(), task.zombie);
         if(task.handle.done() || task.zombie || task.exiting) {
             remove_task(task);
-        } else if(task.transferring && orig_loop_count == loop_count) {
+        } else if(task.transferring) {
             // co_await or co_return between coroutines of this task
             // done here instead of symmetric transfer, since it can overflow the stack
             // when the compiler fails to make it a tail call (e.g. -O0, sanitizers)
             goto transfer;
         } else if(task.suspend_reason.index() == running_index && task.first_child == nullptr) {
-            // yielded, or transfer interrupted by another loop
+            // yielded
             enqueue(task);
         }
-        if(orig_loop_count != loop_count) {
-            // run() called inside the handle.resume()
-            // this loop is obsolete
-            TRACE("interrupted by another loop");
-            current_task = &task;
-            break;
-        }
     }
+    current_task = &root;
 }
 
 template <CoHandleLike CoHandle>
-inline auto Runner::push_task(const bool independent, const bool transfer_handle, CoHandle& handle, TaskHandle* const user_handle, size_t objective_of) -> void {
-    push_task(independent ? root : *current_task, transfer_handle, handle, user_handle, objective_of);
+inline auto Runner::push_task(const bool independent, const bool transfer_handle, CoHandle& handle, TaskHandle* const user_handle) -> void {
+    push_task(independent ? root : *current_task, transfer_handle, handle, user_handle);
 }
 
 template <CoHandleLike CoHandle>
-inline auto Runner::push_task(Task& parent, const bool transfer_handle, CoHandle& handle, TaskHandle* const user_handle, size_t objective_of) -> void {
+inline auto Runner::push_task(Task& parent, const bool transfer_handle, CoHandle& handle, TaskHandle* const user_handle) -> void {
     handle.promise().runner = this;
 
     // transfer cohandle to runner if independent
@@ -326,7 +319,6 @@ inline auto Runner::push_task(Task& parent, const bool transfer_handle, CoHandle
     task.handle       = handle;
     task.current      = handle;
     task.user_handle  = user_handle;
-    task.objective_of = objective_of;
     task.handle_owned = transfer_handle;
     link_child(parent, task);
 
@@ -344,26 +336,12 @@ inline auto Runner::push_task(Task& parent, const bool transfer_handle, CoHandle
 
 template <CoGeneratorLike Generator>
 auto Runner::push_task(Generator generator, TaskHandle* const user_handle) -> void {
-    push_task(true, true, generator.handle, user_handle, 0);
+    push_task(true, true, generator.handle, user_handle);
 }
 
 template <CoGeneratorLike Generator>
 auto Runner::push_dependent_task(Generator generator) -> void {
-    push_task(false, true, generator.handle, nullptr, 0);
-}
-
-template <CoGeneratorLike Generator>
-auto Runner::await(Generator generator) -> decltype(auto) {
-    push_task(false, false, generator.handle, nullptr, objective_task_finished.size());
-    current_task->suspend_reason.emplace<ByAwaiting>();
-    run();
-    current_task->suspend_reason.emplace<Running>();
-    if constexpr(PromiseWithRetValue<decltype(Generator::handle.promise())>) {
-        using Opt = std::optional<std::remove_reference_t<decltype(generator.await_resume())>>;
-        return current_task->zombie ? Opt() : Opt(generator.await_resume());
-    } else {
-        return !current_task->zombie;
-    }
+    push_task(false, true, generator.handle, nullptr);
 }
 
 inline auto Runner::detach_waits(Task& task) -> void {
@@ -423,8 +401,9 @@ inline auto Runner::add_exit_hook(ExitHook* const hook) -> void {
 
 inline auto Runner::destroy_task(Task& task) -> bool {
     TRACE("destroy task={} handle={}", (void*)&task, task.handle.address());
-    if(task.exiting) {
+    if(task.exiting || task.destroying) {
         // exit hooks are not cancellable, the task is removed after they finished
+        // or, destructors in the frame being destroyed cancelled an ancestor of it
         return false;
     }
     // destroy recursively
@@ -438,7 +417,7 @@ inline auto Runner::destroy_task(Task& task) -> bool {
         }
         child = next;
     }
-    if(task.exit_hooks != nullptr && task.suspend_reason.index() != by_awaiting_index) {
+    if(task.exit_hooks != nullptr) {
         // run the exit hooks before destroying the frame
         // the user handle stays attached, so that join() waits for the hooks
         detach_waits(task);
@@ -451,9 +430,6 @@ inline auto Runner::destroy_task(Task& task) -> bool {
         // otherwise started by on_child_removed() after the remaining children finished
         return false;
     }
-    if(!objective_task_finished.empty() && !task.zombie /*do not notify twice*/) {
-        objective_task_finished[task.objective_of] = true;
-    }
     // detach the user handle now even if the task becomes a zombie,
     // since the user may release the handle as soon as cancel() returns
     if(task.user_handle != nullptr) {
@@ -461,8 +437,8 @@ inline auto Runner::destroy_task(Task& task) -> bool {
         task.user_handle->destroyed = true;
         task.user_handle            = nullptr;
     }
-    if(task.suspend_reason.index() == by_awaiting_index || task.first_child != nullptr) {
-        // cannot destroy it for now
+    if(task.first_child != nullptr) {
+        // cannot destroy it for now, since some children are exiting
         // it is never resumed by the scheduler again, and removed when the children finished
         task.zombie = true;
         TRACE("zombified task={}", (void*)&task);
@@ -473,11 +449,8 @@ inline auto Runner::destroy_task(Task& task) -> bool {
     detach_waits(task);
 
     if(task.handle_owned) {
-        // destroy() might call Runner::await() in destructor
-        // but this marks as awaiting only the caller task of this function,
-        // as current_task is not updated.
-        // mark this task as awaiting to prevent scheduler to pick this up.
-        task.suspend_reason.emplace<ByAwaiting>();
+        // destructors in the frame may cancel other tasks, including ancestors of this task
+        task.destroying = true;
         task.handle.destroy();
     }
 
@@ -565,21 +538,14 @@ inline auto Runner::io_wait(const IOHandle fd, const bool read, const bool write
 }
 
 inline auto Runner::run() -> void {
-    const auto orig_current_task = current_task;
-    objective_task_finished.push_back(false);
-    DEBUG("starting mainloop depth={}", objective_task_finished.size());
+    ASSERT(current_task == &root, "Runner::run() cannot be nested");
+    DEBUG("starting mainloop");
 
 loop:
-    if(objective_task_finished.size() == 1 ? /*root loop*/ root.first_child == nullptr : /*derived loop*/ objective_task_finished.back()) {
-        DEBUG("mainloop finished depth={}", objective_task_finished.size());
-        current_task = orig_current_task;
-        objective_task_finished.pop_back();
+    if(root.first_child == nullptr) {
+        DEBUG("mainloop finished");
         return;
     }
-
-    loop_count += 1;
-    DEBUG("loop {}", loop_count);
-    // dump_task_tree(root);
 
     if(ready_count != 0) {
         run_tasks();

@@ -683,189 +683,17 @@ auto select_test() -> coop::Async<void> {
     co_return;
 }
 
-auto await_from_normal_func_test() -> coop::Async<void> {
-    struct Local {
-        static auto calc(int count) -> coop::Async<int> {
-            co_await coop::sleep(delay_secs(1));
-            co_return count * 2;
-        }
-        static auto fn(coop::Runner& runner) -> int {
-            const auto ret = runner.await(calc(1));
-            return ret ? *ret : -1;
-        }
-        static auto call_fn(coop::Runner& runner) -> coop::Async<int> {
-            co_return fn(runner);
-        }
-        static auto call_call_fn(coop::Runner& runner) -> int {
-            const auto ret = runner.await(call_fn(runner));
-            return ret ? *ret : -1;
-        }
-    };
-
-    auto& runner = *co_await coop::reveal_runner();
-    {
-        // call coroutine calc() from normal function fn()
-        auto checker = TimeChecker();
-        ensure(Local::fn(runner) == 2);
-        ensure(checker.test_elapsed(1));
-    }
-    co_await coop::yield(); // give other tasks chance to release nested loop
-    {
-        // nested
-        auto checker = TimeChecker();
-        ensure(Local::call_call_fn(runner) == 2);
-        ensure(checker.test_elapsed(1));
-    }
-}
-
-auto await_in_cancel_test() -> coop::Async<void> {
-    struct Worker {
-        coop::Runner* runner;
-        int*          count;
-        bool          destructing = false;
-
-        auto fn() -> coop::Async<void> {
-            co_await coop::sleep(delay_secs(1));
-            *count = 1;
-        }
-
-        ~Worker() {
-            destructing = true;
-            runner->await(fn());
-        }
-    };
-
-    struct Local {
-        static auto fn(coop::Runner& runner, int& count) -> coop::Async<void> {
-            auto worker   = Worker();
-            worker.runner = &runner;
-            worker.count  = &count;
-        loop:
-            ensure(!worker.destructing);
-            co_await coop::sleep(delay_secs(1));
-            goto loop;
-        }
-    };
-
-    auto  count  = 0;
-    auto& runner = *(co_await coop::reveal_runner());
-    auto  task   = coop::TaskHandle();
-    runner.push_task(Local::fn(runner, count), &task);
-    co_await coop::sleep(delay_secs(1));
-    auto checker = TimeChecker();
-    task.cancel();
-    ensure(count == 1);
-    ensure(checker.test_elapsed(1));
-}
-
-auto await_cancel_test() -> coop::Async<void> {
-    struct Local {
-        static auto ret(int time) -> coop::Async<int> {
-            co_await coop::sleep(delay_secs(time));
-            co_return time;
-        }
-        static auto base() -> coop::Async<void> {
-            co_await coop::sleep(delay_secs(2));
-        }
-        static auto fn(coop::Runner& runner, int depth) -> void {
-            runner.await(depth == 0 ? base() : co(runner, depth - 1));
-        }
-        static auto co(coop::Runner& runner, int depth) -> coop::Async<void> {
-            fn(runner, depth);
-            co_return;
-        }
-    };
-
-    auto& runner = *co_await coop::reveal_runner();
-
-    {
-        auto checker = TimeChecker();
-        co_await Local::co(runner, 5);
-        ensure(checker.test_elapsed(2));
-    }
-    co_await coop::yield();
-    {
-        auto checker = TimeChecker();
-        auto task    = coop::TaskHandle();
-        runner.push_task(Local::co(runner, 5), &task);
-        co_await coop::sleep(delay_secs(1));
-        task.cancel();
-        // task is still in Runner::await, but the handle must be released
-        ensure(task.task == nullptr && task.destroyed);
-        ensure(checker.test_elapsed(1));
-    }
-}
-
-auto await_complex_cancel_test() -> coop::Async<void> {
-    struct Local {
-        static auto task4() -> coop::Async<void> {
-            co_await coop::sleep(delay_secs(3));
-        }
-        static auto task3() -> coop::Async<void> {
-            (co_await coop::reveal_runner())->await(task4());
-        }
-        static auto task2() -> coop::Async<void> {
-            co_await coop::run_args(task3(), task3(), task3());
-        }
-        static auto task1() -> coop::Async<void> {
-            (co_await coop::reveal_runner())->await(task2());
-        }
-    };
-    /*
-    # call stack
-    main()
-    run(depth=1) # on main
-    resume(task1)
-      await(task3)
-      run(depth=2) # on task1
-      resume(task3)
-        await(task4)
-        run(depth=3) # on task3
-        resume(task4)
-          co_await (sleep,io,event,...)
-        resume(taskN)
-          cancel(task1) # what
-
-    # task tree
-    root
-      task1(awaiting)
-        task2(waiting task3)
-          task3(awaiting)
-            task4(awaiter)
-      taskN
-     */
-
-    auto& runner = *co_await coop::reveal_runner();
-
-    {
-        auto checker = TimeChecker();
-        auto task    = coop::TaskHandle();
-        runner.push_task(Local::task1(), &task);
-        co_await coop::sleep(delay_secs(1));
-        task.cancel();
-        ensure(task.task == nullptr && task.destroyed);
-        ensure(checker.test_elapsed(1));
-    }
-}
-
 auto zombie_not_resumed_test() -> coop::Async<void> {
     struct Local {
-        static auto mark(bool& flag) -> coop::Async<void> {
-            flag = true;
-            co_return;
-        }
-        static auto sleep() -> coop::Async<void> {
-            co_await coop::sleep(delay_secs(2));
-        }
-        static auto child(bool& resumed) -> coop::Async<void> {
-            auto& runner = *co_await coop::reveal_runner();
-            ensure(!runner.await(sleep()));
-            // the task is cancelled, co_await must not start the callee
-            co_await mark(resumed);
+        static auto child() -> coop::Async<void> {
+            co_await coop::on_exit([]() -> coop::Async<void> {
+                co_await coop::sleep(delay_secs(2));
+            });
+            co_await coop::sleep(delay_secs(10));
         }
         static auto victim(const bool use_timer, bool& resumed) -> coop::Async<void> {
             auto& runner = *co_await coop::reveal_runner();
-            runner.push_dependent_task(child(resumed));
+            runner.push_dependent_task(child());
             if(use_timer) {
                 co_await coop::sleep(delay_secs(2));
             } else {
@@ -877,7 +705,7 @@ auto zombie_not_resumed_test() -> coop::Async<void> {
 
     auto& runner = *co_await coop::reveal_runner();
 
-    // a cancelled task which became zombie because of its child in Runner::await
+    // a cancelled task which became zombie because of its exiting child
     // must be removed without being resumed again
     for(const auto use_timer : {false, true}) {
         auto resumed = false;
@@ -886,7 +714,6 @@ auto zombie_not_resumed_test() -> coop::Async<void> {
         co_await coop::sleep(delay_secs(1));
         task.cancel();
         ensure(task.task == nullptr && task.destroyed);
-        co_await task.join();
         co_await coop::sleep(delay_secs(3));
         ensure(!resumed);
     }
@@ -1060,10 +887,6 @@ const auto tests = std::array{
     test(blocker),
     test(task_injector),
     test(select),
-    test(await_from_normal_func),
-    test(await_in_cancel),
-    test(await_cancel),
-    test(await_complex_cancel),
     test(zombie_not_resumed),
     test(exit_hook),
     test(exit_hook_cancel),
