@@ -29,6 +29,10 @@ struct [[nodiscard]] CoGenerator {
         promise.caller     = caller_task;
         const auto task    = runner->current_task;
         task->current      = handle;
+        if(task->zombie) {
+            // cancelled, do not start the child. suspend to let run_tasks remove the task
+            return true;
+        }
         if(runner->call_depth >= Runner::max_call_depth) {
             // let run_tasks resume the child, to bound the stack usage
             task->transferring = true;

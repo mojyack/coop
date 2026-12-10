@@ -846,6 +846,50 @@ auto await_complex_cancel_test() -> coop::Async<void> {
     }
 }
 
+auto zombie_not_resumed_test() -> coop::Async<void> {
+    struct Local {
+        static auto mark(bool& flag) -> coop::Async<void> {
+            flag = true;
+            co_return;
+        }
+        static auto sleep() -> coop::Async<void> {
+            co_await coop::sleep(delay_secs(2));
+        }
+        static auto child(bool& resumed) -> coop::Async<void> {
+            auto& runner = *co_await coop::reveal_runner();
+            ensure(!runner.await(sleep()));
+            // the task is cancelled, co_await must not start the callee
+            co_await mark(resumed);
+        }
+        static auto victim(const bool use_timer, bool& resumed) -> coop::Async<void> {
+            auto& runner = *co_await coop::reveal_runner();
+            runner.push_dependent_task(child(resumed));
+            if(use_timer) {
+                co_await coop::sleep(delay_secs(2));
+            } else {
+                co_await coop::yield();
+            }
+            resumed = true;
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+
+    // a cancelled task which became zombie because of its child in Runner::await
+    // must be removed without being resumed again
+    for(const auto use_timer : {false, true}) {
+        auto resumed = false;
+        auto task    = coop::TaskHandle();
+        runner.push_task(Local::victim(use_timer, resumed), &task);
+        co_await coop::sleep(delay_secs(1));
+        task.cancel();
+        ensure(task.task == nullptr && task.destroyed);
+        co_await task.join();
+        co_await coop::sleep(delay_secs(3));
+        ensure(!resumed);
+    }
+}
+
 #define test(name) \
     std::pair { #name, &name##_test }
 const auto tests = std::array{
@@ -875,6 +919,7 @@ const auto tests = std::array{
     test(await_in_cancel),
     test(await_cancel),
     test(await_complex_cancel),
+    test(zombie_not_resumed),
 };
 } // namespace
 

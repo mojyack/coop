@@ -130,7 +130,18 @@ inline auto Runner::wake(Task& task) -> void {
 }
 
 inline auto Runner::on_child_removed(Task& parent) -> void {
-    if(&parent != &root && parent.first_child == nullptr && parent.suspend_reason.index() == running_index) {
+    if(&parent == &root || parent.first_child != nullptr) {
+        return;
+    }
+    if(parent.zombie) {
+        // a cancelled task kept only for its children, never resume it
+        // a zombie in Runner::await or the running one is removed by Runner::await's caller or run_tasks
+        if(parent.suspend_reason.index() != by_awaiting_index && &parent != current_task) {
+            remove_task(parent);
+        }
+        return;
+    }
+    if(parent.suspend_reason.index() == running_index) {
         enqueue(parent);
     }
 }
@@ -363,6 +374,7 @@ inline auto Runner::destroy_task(Task& task) -> bool {
     }
     if(task.suspend_reason.index() == by_awaiting_index || task.first_child != nullptr) {
         // cannot destroy it for now
+        // it is never resumed by the scheduler again, and removed when the children finished
         task.zombie = true;
         TRACE("zombified task={}", (void*)&task);
         return false;
