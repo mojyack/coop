@@ -76,6 +76,15 @@ constexpr auto by_multi_event_index  = 3;
 constexpr auto by_io_index           = 4;
 constexpr auto by_awaiting_index     = 5;
 
+// async cleanup registered by coop::on_exit(), see exit-hook.hpp
+struct ExitHook {
+    ExitHook* next = nullptr;
+
+    // pushes the cleanup coroutine as a child of the task
+    virtual auto start(Runner& runner, Task& task) -> void = 0;
+    virtual ~ExitHook() {}
+};
+
 struct Task {
     std::coroutine_handle<> handle;  // outermost coroutine of this task
     std::coroutine_handle<> current; // innermost coroutine, which is resumed next
@@ -90,10 +99,13 @@ struct Task {
     SuspendReason suspend_reason;
     bool          handle_owned = true;
     bool          zombie       = false;
+    bool          exiting      = false; // running exit hooks, never resumed again
     bool          transferring = false; // suspended to switch to `current`, resume it immediately
     bool          queued       = false; // in the ready queue
     Task*         ready_prev   = nullptr;
     Task*         ready_next   = nullptr;
+    ExitHook*     exit_hooks   = nullptr; // not started yet, lifo
+    ExitHook*     running_hook = nullptr; // kept until the hook finishes, since the coroutine may refer to it
 };
 
 struct Runner {
@@ -135,6 +147,8 @@ struct Runner {
     auto dequeue() -> Task*;
     auto unlink_ready(Task& task) -> void;
     auto wake(Task& task) -> void;
+    auto detach_waits(Task& task) -> void;
+    auto advance_exit(Task& task) -> void;
     auto on_child_removed(Task& parent) -> void;
     auto timer_less(size_t a, size_t b) const -> bool;
     auto timer_swap(size_t a, size_t b) -> void;
@@ -150,6 +164,9 @@ struct Runner {
     // coop internal
     template <CoHandleLike CoHandle>
     auto push_task(bool independent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle, size_t objective_of) -> void;
+    template <CoHandleLike CoHandle>
+    auto push_task(Task& parent, bool transfer_handle, CoHandle& handle, TaskHandle* user_handle, size_t objective_of) -> void;
+    auto add_exit_hook(ExitHook* hook) -> void;
     auto destroy_task(Task& task) -> bool;
     auto remove_task(Task& task) -> bool;
 

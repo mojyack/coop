@@ -1,10 +1,12 @@
 #include <chrono>
 #include <cstdlib>
+#include <string>
 
 // #define COOP_DEBUG
 // #define COOP_TRACE
 
 #include <coop/blocker.hpp>
+#include <coop/exit-hook.hpp>
 #include <coop/generator.hpp>
 #include <coop/io.hpp>
 #include <coop/lock-guard.hpp>
@@ -890,6 +892,149 @@ auto zombie_not_resumed_test() -> coop::Async<void> {
     }
 }
 
+auto exit_hook_test() -> coop::Async<void> {
+    struct Local {
+        static auto hook(std::string& log, const char* const name) -> coop::Async<void> {
+            log += name;
+            co_await coop::sleep(delay_secs(1));
+            log += name;
+        }
+        static auto fn(std::string& log) -> coop::Async<void> {
+            co_await coop::on_exit(hook(log, "a"));
+            co_await coop::on_exit([&log, name = std::string("b")]() -> coop::Async<void> {
+                // refers to the captures after suspension
+                co_await coop::sleep(delay_secs(1));
+                log += name;
+            });
+            log += "f";
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+
+    // normal completion, hooks run in reverse order and join() waits for them
+    {
+        auto log   = std::string();
+        auto task  = coop::TaskHandle();
+        auto check = TimeChecker();
+        runner.push_task(Local::fn(log), &task);
+        co_await task.join();
+        ensure(check.test_elapsed(2));
+        ensure(log == "fbaa");
+        ensure(task.task == nullptr && task.destroyed);
+    }
+}
+
+auto exit_hook_cancel_test() -> coop::Async<void> {
+    struct Guard {
+        bool& destroyed;
+        ~Guard() {
+            destroyed = true;
+        }
+    };
+    struct Local {
+        static auto fn(int& state, bool& destroyed, bool& resumed) -> coop::Async<void> {
+            auto guard = Guard{destroyed};
+            auto local = 1;
+            co_await coop::on_exit([&]() -> coop::Async<void> {
+                // the frame is still alive
+                ensure(!destroyed);
+                co_await coop::sleep(delay_secs(1));
+                ensure(!destroyed);
+                state = local;
+            });
+            co_await coop::sleep(delay_secs(10));
+            resumed = true;
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+
+    auto state     = 0;
+    auto destroyed = false;
+    auto resumed   = false;
+    auto task      = coop::TaskHandle();
+    runner.push_task(Local::fn(state, destroyed, resumed), &task);
+    co_await coop::yield();
+    co_await coop::yield();
+    auto check = TimeChecker();
+    task.cancel();
+    // still exiting
+    ensure(task.task != nullptr && !task.destroyed);
+    ensure(!destroyed);
+    // hooks are not cancellable
+    task.cancel();
+    ensure(task.task != nullptr && !task.destroyed);
+    co_await task.join();
+    ensure(check.test_elapsed(1));
+    ensure(state == 1);
+    ensure(destroyed);
+    ensure(!resumed);
+    ensure(task.task == nullptr && task.destroyed);
+}
+
+auto exit_hook_nested_test() -> coop::Async<void> {
+    struct Local {
+        static auto child(std::string& log) -> coop::Async<void> {
+            co_await coop::on_exit([&log]() -> coop::Async<void> {
+                co_await coop::sleep(delay_secs(1));
+                log += "c";
+            });
+            co_await coop::sleep(delay_secs(10));
+            log += "x";
+        }
+        static auto parent(std::string& log) -> coop::Async<void> {
+            auto& runner = *co_await coop::reveal_runner();
+            co_await coop::on_exit([&log]() -> coop::Async<void> {
+                co_await coop::sleep(delay_secs(1));
+                log += "p";
+            });
+            runner.push_dependent_task(child(log));
+            co_await coop::sleep(delay_secs(10));
+            log += "x";
+        }
+        static auto grandparent(std::string& log, coop::TaskHandle& parent_handle) -> coop::Async<void> {
+            auto& runner = *co_await coop::reveal_runner();
+            // parent is a dependent of this task, so cancelling this task cancels it
+            runner.push_task(parent(log), &parent_handle);
+            co_await parent_handle.join();
+            log += "x";
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+
+    // parent's hook runs after the child's hook finished
+    {
+        auto log   = std::string();
+        auto task  = coop::TaskHandle();
+        auto check = TimeChecker();
+        runner.push_task(Local::parent(log), &task);
+        co_await coop::sleep(delay_secs(1));
+        task.cancel();
+        co_await task.join();
+        ensure(check.test_elapsed(3));
+        ensure(log == "cp");
+    }
+    // cancelling an ancestor during the hooks does not interrupt them
+    {
+        auto log    = std::string();
+        auto parent = coop::TaskHandle();
+        auto task   = coop::TaskHandle();
+        runner.push_task(Local::grandparent(log, parent), &task);
+        co_await coop::sleep(delay_secs(1));
+        parent.cancel(); // child's hook ends at 2, parent's at 3
+        co_await coop::sleep(delay_secs(1) / 2);
+        task.cancel();
+        ensure(task.task == nullptr && task.destroyed);
+        ensure(parent.task != nullptr);
+        ensure(log == "");
+        co_await coop::sleep(delay_secs(2));
+        ensure(log == "cp");
+        ensure(parent.task == nullptr && parent.destroyed);
+    }
+}
+
 #define test(name) \
     std::pair { #name, &name##_test }
 const auto tests = std::array{
@@ -920,6 +1065,9 @@ const auto tests = std::array{
     test(await_cancel),
     test(await_complex_cancel),
     test(zombie_not_resumed),
+    test(exit_hook),
+    test(exit_hook_cancel),
+    test(exit_hook_nested),
 };
 } // namespace
 

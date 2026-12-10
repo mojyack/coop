@@ -29,7 +29,7 @@ struct [[nodiscard]] CoGenerator {
         promise.caller     = caller_task;
         const auto task    = runner->current_task;
         task->current      = handle;
-        if(task->zombie) {
+        if(task->zombie || task->exiting) {
             // cancelled, do not start the child. suspend to let run_tasks remove the task
             return true;
         }
@@ -46,7 +46,7 @@ struct [[nodiscard]] CoGenerator {
         if(handle.done()) {
             // finished without suspension, continue the caller
             task->current = caller_task;
-            return task->zombie; // suspend to let run_tasks remove it
+            return task->zombie || task->exiting; // suspend to let run_tasks remove it
         }
         // the child suspended, the caller is resumed in the child's final_suspend
         promise.called = false;

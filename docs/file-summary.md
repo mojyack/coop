@@ -5,6 +5,7 @@
 - generator     return value of async functions, which generates promise
 - runner        task scheduler
 - task-handle   structure for user to control spawned tasks
+- exit-hook     async cleanup run by the runner when a task finishes or is cancelled
 
 # awaitable objects
 - multi-event   multiple-waiters event
