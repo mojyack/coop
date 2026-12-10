@@ -23,4 +23,6 @@ pkgconfig.generate(
 if get_option('examples')
   executable('example', ['example/main.cpp'], dependencies : coop)
   executable('pipe-test', ['example/pipe-test.cpp'], dependencies : coop)
+  overhead = executable('overhead', ['example/overhead.cpp'], dependencies : coop)
+  benchmark('overhead', overhead)
 endif
