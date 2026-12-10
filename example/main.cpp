@@ -788,6 +788,8 @@ auto await_cancel_test() -> coop::Async<void> {
         runner.push_task(Local::co(runner, 5), &task);
         co_await coop::sleep(delay_secs(1));
         task.cancel();
+        // task is still in Runner::await, but the handle must be released
+        ensure(task.task == nullptr && task.destroyed);
         ensure(checker.test_elapsed(1));
     }
 }
@@ -839,6 +841,7 @@ auto await_complex_cancel_test() -> coop::Async<void> {
         runner.push_task(Local::task1(), &task);
         co_await coop::sleep(delay_secs(1));
         task.cancel();
+        ensure(task.task == nullptr && task.destroyed);
         ensure(checker.test_elapsed(1));
     }
 }

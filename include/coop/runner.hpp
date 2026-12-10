@@ -354,6 +354,13 @@ inline auto Runner::destroy_task(Task& task) -> bool {
     if(!objective_task_finished.empty() && !task.zombie /*do not notify twice*/) {
         objective_task_finished[task.objective_of] = true;
     }
+    // detach the user handle now even if the task becomes a zombie,
+    // since the user may release the handle as soon as cancel() returns
+    if(task.user_handle != nullptr) {
+        task.user_handle->task      = nullptr;
+        task.user_handle->destroyed = true;
+        task.user_handle            = nullptr;
+    }
     if(task.suspend_reason.index() == by_awaiting_index || task.first_child != nullptr) {
         // cannot destroy it for now
         task.zombie = true;
@@ -392,10 +399,6 @@ inline auto Runner::destroy_task(Task& task) -> bool {
     } break;
     }
 
-    if(task.user_handle != nullptr) {
-        task.user_handle->task      = nullptr;
-        task.user_handle->destroyed = true;
-    }
     if(task.handle_owned) {
         // destroy() might call Runner::await() in destructor
         // but this marks as awaiting only the caller task of this function,
