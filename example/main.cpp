@@ -114,6 +114,13 @@ auto deep_funccall_test() -> coop::Async<void> {
             }
             co_return co_await recurse(depth - 1) + 1;
         }
+        static auto recurse_suspend(const int depth) -> coop::Async<int> {
+            if(depth == 0) {
+                co_await coop::yield();
+                co_return 0;
+            }
+            co_return co_await recurse_suspend(depth - 1) + 1;
+        }
     };
     // must not grow the stack
     auto sum = 0;
@@ -122,6 +129,9 @@ auto deep_funccall_test() -> coop::Async<void> {
     }
     ensure(sum == 1'000'000);
     ensure(co_await Local::recurse(100'000) == 100'000);
+    // suspend in the innermost coroutine
+    ensure(co_await Local::recurse_suspend(10) == 10);
+    ensure(co_await Local::recurse_suspend(1'000) == 1'000);
     co_return;
 }
 

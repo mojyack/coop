@@ -16,8 +16,8 @@ struct FinalAwaiter {
     template <class Promise>
     auto await_suspend(std::coroutine_handle<Promise> handle) const noexcept -> void {
         auto& promise = handle.promise();
-        if(promise.caller == nullptr) {
-            // outermost coroutine of the task
+        if(promise.caller == nullptr || promise.called) {
+            // outermost coroutine of the task, or the caller is waiting in CoGenerator::await_suspend
             return;
         }
         // let the runner resume the awaiting coroutine
@@ -32,7 +32,8 @@ struct FinalAwaiter {
 
 struct PromiseBase {
     Runner*                 runner = nullptr;
-    std::coroutine_handle<> caller; // set if this coroutine is co_awaited by another coroutine
+    std::coroutine_handle<> caller;         // set if this coroutine is co_awaited by another coroutine
+    bool                    called = false; // resumed directly from caller's CoGenerator::await_suspend
 
     static auto operator new(const size_t size) -> void* {
         return impl::allocate_frame(size);

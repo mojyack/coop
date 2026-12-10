@@ -101,6 +101,7 @@ struct Runner {
     using sc = std::chrono::steady_clock;
 
     static constexpr auto max_free_tasks = size_t(1024);
+    static constexpr auto max_call_depth = size_t(128); // nested co_await resumed on the stack
 
     Task  root;
     Task* current_task = &root;
@@ -108,6 +109,7 @@ struct Runner {
     Task*             free_tasks      = nullptr;
     size_t            free_task_count = 0;
     size_t            loop_count      = 0;
+    size_t            call_depth      = 0;
     std::vector<bool> objective_task_finished;
     // runnable tasks, intrusive fifo
     Task*  ready_head  = nullptr;

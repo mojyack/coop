@@ -20,17 +20,33 @@ struct [[nodiscard]] CoGenerator {
         return false;
     }
 
-    // run the child inline in the caller's task
-    // the child returns to the caller in its final_suspend
+    // run the child in the caller's task
     template <CoHandleLike CoHandle>
-    auto await_suspend(CoHandle caller_task) -> void {
+    auto await_suspend(CoHandle caller_task) -> bool {
         auto&      promise = handle.promise();
         const auto runner  = caller_task.promise().runner;
         promise.runner     = runner;
         promise.caller     = caller_task;
         const auto task    = runner->current_task;
         task->current      = handle;
-        task->transferring = true;
+        if(runner->call_depth >= Runner::max_call_depth) {
+            // let run_tasks resume the child, to bound the stack usage
+            task->transferring = true;
+            return true;
+        }
+        // resume the child like a function call
+        promise.called = true;
+        runner->call_depth += 1;
+        handle.resume();
+        runner->call_depth -= 1;
+        if(handle.done()) {
+            // finished without suspension, continue the caller
+            task->current = caller_task;
+            return task->zombie; // suspend to let run_tasks remove it
+        }
+        // the child suspended, the caller is resumed in the child's final_suspend
+        promise.called = false;
+        return true;
     }
 
     auto await_resume() const -> decltype(auto) {
