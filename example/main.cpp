@@ -125,6 +125,38 @@ auto deep_funccall_test() -> coop::Async<void> {
     co_return;
 }
 
+auto timer_order_test() -> coop::Async<void> {
+    struct Local {
+        static auto fn(const int order, std::vector<int>& result) -> coop::Async<void> {
+            co_await coop::sleep(delay_secs(1) * order / 100);
+            result.push_back(order);
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+
+    // wake order must follow deadlines, also after some timers are cancelled
+    constexpr auto count   = 100;
+    auto           result  = std::vector<int>();
+    auto           handles = std::vector<coop::TaskHandle>(count);
+    for(auto i = 0; i < count; i += 1) {
+        const auto order = i * 37 % count; // shuffled
+        runner.push_task(Local::fn(order, result), &handles[order]);
+    }
+    co_await coop::yield();
+    for(auto i = 0; i < count; i += 3) {
+        handles[i].cancel();
+    }
+    co_await coop::sleep(delay_secs(2));
+    auto expected = std::vector<int>();
+    for(auto i = 0; i < count; i += 1) {
+        if(i % 3 != 0) {
+            expected.push_back(i);
+        }
+    }
+    ensure(result == expected);
+}
+
 auto dependent_task_test() -> coop::Async<void> {
     struct Local {
         static auto fn() -> coop::Async<void> {
@@ -807,6 +839,7 @@ const auto tests = std::array{
     test(sleep),
     test(funccall),
     test(deep_funccall),
+    test(timer_order),
     test(dependent_task),
     test(parallel),
     test(single_event),

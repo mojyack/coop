@@ -33,6 +33,8 @@ struct Running {
 
 struct ByTimer {
     std::chrono::steady_clock::time_point suspend_until;
+    size_t                                seq;   // tie breaker, earlier delay() first
+    size_t                                index; // position in Runner::timers
 };
 
 struct BySingleEvent {
@@ -48,6 +50,7 @@ struct ByIO {
     IOHandle      file;
     bool          read;
     bool          write;
+    size_t        index; // position in Runner::io_tasks
 };
 
 struct ByAwaiting {
@@ -73,32 +76,48 @@ struct Task {
     bool                    handle_owned = true;
     bool                    zombie       = false;
     bool                    transferring = false; // suspended to switch to `current`, resume it immediately
+    bool                    queued       = false; // in the ready queue
+    Task*                   ready_prev   = nullptr;
+    Task*                   ready_next   = nullptr;
 };
 
 struct Runner {
     // private
     using sc = std::chrono::steady_clock;
-    struct GatheringResult {
-        std::vector<Task*>  polling_tasks;
-        std::vector<pollfd> polling_fds;
-        sc::time_point      now; // valid only if now_valid
-        sc::duration        sleep;
-        bool                now_valid;
 
-        auto reset() -> void;
-        auto get_now() -> sc::time_point;
-    };
-
-    Task               root;
-    Task*              current_task = &root;
-    size_t             loop_count   = 0;
-    std::vector<Task*> running_tasks;
-    std::vector<bool>  objective_task_finished;
-    GatheringResult    gathering; // reused across loops to avoid allocations
+    Task              root;
+    Task*             current_task = &root;
+    size_t            loop_count   = 0;
+    std::vector<bool> objective_task_finished;
+    // runnable tasks, intrusive fifo
+    Task*  ready_head  = nullptr;
+    Task*  ready_tail  = nullptr;
+    size_t ready_count = 0;
+    // tasks waiting for timer, binary min-heap ordered by deadline
+    std::vector<Task*> timers;
+    size_t             timer_seq = 0;
+    // tasks waiting for io
+    std::vector<Task*> io_tasks;
+    // poll buffers, reused to avoid allocations
+    std::vector<pollfd> pollfds;
+    std::vector<Task*>  polling_tasks;
 
     // private
     auto dump_task_tree(const Task& task, int depth = 0) -> void;
-    auto gather_resumable_tasks(Task& task, GatheringResult& result) -> void;
+    auto enqueue(Task& task) -> void;
+    auto dequeue() -> Task*;
+    auto unlink_ready(Task& task) -> void;
+    auto wake(Task& task) -> void;
+    auto on_child_removed(Task& parent) -> void;
+    auto timer_less(size_t a, size_t b) const -> bool;
+    auto timer_swap(size_t a, size_t b) -> void;
+    auto timer_sift_up(size_t i) -> void;
+    auto timer_sift_down(size_t i) -> void;
+    auto timer_push(Task& task) -> void;
+    auto timer_remove(Task& task) -> void;
+    auto io_remove(Task& task) -> void;
+    auto process_timers() -> sc::duration;
+    auto poll_io(int timeout_ms) -> void;
     auto run_tasks() -> void;
 
     // coop internal
