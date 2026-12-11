@@ -14,7 +14,7 @@ struct [[nodiscard]] ThreadEvent {
 #else
     int fd = -1;
 #endif
-    IOWaitResult result;
+    IOAWaiter io = IOAWaiter(-1, true, false);
 
     auto await_ready() const -> bool;
     template <CoHandleLike CoHandle>

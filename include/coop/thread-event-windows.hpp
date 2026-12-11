@@ -1,6 +1,7 @@
 #pragma once
 #include <unistd.h>
 
+#include "io.hpp"
 #include "runner.hpp"
 #include "thread-event-pre.hpp"
 
@@ -13,8 +14,8 @@ inline auto ThreadEvent::await_ready() const -> bool {
 
 template <CoHandleLike CoHandle>
 inline auto ThreadEvent::await_suspend(CoHandle caller_task) -> void {
-    const auto runner = caller_task.promise().runner;
-    runner->io_wait(pipe.producer(), true, false, result);
+    io = IOAWaiter(pipe.producer(), true, false);
+    io.await_suspend(caller_task);
 }
 
 inline auto ThreadEvent::await_resume() -> size_t {

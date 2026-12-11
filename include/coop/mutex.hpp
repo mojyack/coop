@@ -1,15 +1,16 @@
 #pragma once
+#include "impl/utility.hpp"
 #include "multi-event.hpp"
 #include "mutex-pre.hpp"
 
 namespace coop {
 inline auto MutexAwaiter::await_ready() const -> bool {
-    return !std::exchange(mutex->held, true);
+    return !impl::exchange(mutex->held, true);
 }
 
 template <CoHandleLike CoHandle>
 inline auto MutexAwaiter::await_suspend(CoHandle caller_task) -> void {
-    mutex->event.await_suspend(std::move(caller_task));
+    mutex->event.await_suspend(caller_task);
 }
 
 inline auto Mutex::lock() -> MutexAwaiter {
@@ -17,7 +18,7 @@ inline auto Mutex::lock() -> MutexAwaiter {
 }
 
 inline auto Mutex::unlock() -> void {
-    if(event.waiters.empty()) {
+    if(!event.has_waiters()) {
         held = false;
     } else {
         event.notify(1);

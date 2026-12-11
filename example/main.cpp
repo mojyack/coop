@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -82,6 +83,10 @@ struct TimeChecker {
         begin = std::chrono::steady_clock::now();
     }
 };
+
+auto to_us(const std::chrono::steady_clock::duration duration) -> uint64_t {
+    return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+}
 
 auto delay_secs(const int seconds) -> std::chrono::steady_clock::duration {
     return std::chrono::milliseconds(size_t(1000 * seconds / speed_rate));
@@ -287,6 +292,14 @@ auto multi_event_many_waiters_test() -> coop::Async<void> {
     co_return;
 }
 
+auto count_waiters(const coop::MultiEvent& event) -> size_t {
+    auto n = 0uz;
+    for(auto task = event.waiters_head; task != nullptr; task = task->wait_next) {
+        n += 1;
+    }
+    return n;
+}
+
 auto multi_event_notify_n_test() -> coop::Async<void> {
     struct Local {
         int              count;
@@ -297,7 +310,7 @@ auto multi_event_notify_n_test() -> coop::Async<void> {
             for(auto i = 0uz; i < n; i += 1) {
                 runner.push_task(fn());
             }
-            while(event.waiters.size() != n) {
+            while(count_waiters(event) != n) {
                 co_await coop::yield();
             }
         }
@@ -716,9 +729,9 @@ auto select_test() -> coop::Async<void> {
 auto zombie_not_resumed_test() -> coop::Async<void> {
     struct Local {
         static auto child() -> coop::Async<void> {
-            co_await coop::on_exit([]() -> coop::Async<void> {
+            ensure(co_await coop::on_exit([]() -> coop::Async<void> {
                 co_await coop::sleep(delay_secs(2));
-            });
+            }));
             co_await coop::sleep(delay_secs(10));
         }
         static auto victim(const bool use_timer, bool& resumed) -> coop::Async<void> {
@@ -757,12 +770,12 @@ auto exit_hook_test() -> coop::Async<void> {
             log += name;
         }
         static auto fn(std::string& log) -> coop::Async<void> {
-            co_await coop::on_exit(hook(log, "a"));
-            co_await coop::on_exit([&log, name = std::string("b")]() -> coop::Async<void> {
+            ensure(co_await coop::on_exit(hook(log, "a")));
+            ensure(co_await coop::on_exit([&log, name = std::string("b")]() -> coop::Async<void> {
                 // refers to the captures after suspension
                 co_await coop::sleep(delay_secs(1));
                 log += name;
-            });
+            }));
             log += "f";
         }
     };
@@ -793,13 +806,13 @@ auto exit_hook_cancel_test() -> coop::Async<void> {
         static auto fn(int& state, bool& destroyed, bool& resumed) -> coop::Async<void> {
             auto guard = Guard{destroyed};
             auto local = 1;
-            co_await coop::on_exit([&]() -> coop::Async<void> {
+            ensure(co_await coop::on_exit([&]() -> coop::Async<void> {
                 // the frame is still alive
                 ensure(!destroyed);
                 co_await coop::sleep(delay_secs(1));
                 ensure(!destroyed);
                 state = local;
-            });
+            }));
             co_await coop::sleep(delay_secs(10));
             resumed = true;
         }
@@ -833,19 +846,19 @@ auto exit_hook_cancel_test() -> coop::Async<void> {
 auto exit_hook_nested_test() -> coop::Async<void> {
     struct Local {
         static auto child(std::string& log) -> coop::Async<void> {
-            co_await coop::on_exit([&log]() -> coop::Async<void> {
+            ensure(co_await coop::on_exit([&log]() -> coop::Async<void> {
                 co_await coop::sleep(delay_secs(1));
                 log += "c";
-            });
+            }));
             co_await coop::sleep(delay_secs(10));
             log += "x";
         }
         static auto parent(std::string& log) -> coop::Async<void> {
             auto& runner = *co_await coop::reveal_runner();
-            co_await coop::on_exit([&log]() -> coop::Async<void> {
+            ensure(co_await coop::on_exit([&log]() -> coop::Async<void> {
                 co_await coop::sleep(delay_secs(1));
                 log += "p";
-            });
+            }));
             runner.push_dependent_task(child(log));
             co_await coop::sleep(delay_secs(10));
             log += "x";
@@ -892,6 +905,138 @@ auto exit_hook_nested_test() -> coop::Async<void> {
     }
 }
 
+auto single_event_timeout_test() -> coop::Async<void> {
+    auto event = coop::SingleEvent();
+    // times out
+    {
+        auto check = TimeChecker();
+        ensure(!(co_await coop::wait_for_event(event, to_us(delay_secs(1)))));
+        ensure(check.test_elapsed(1));
+        ensure(event.waiter == nullptr);
+    }
+    // notified before the timeout
+    {
+        auto& runner = *co_await coop::reveal_runner();
+        runner.push_task([](coop::SingleEvent& event) -> coop::Async<void> {
+            co_await coop::sleep(delay_secs(1));
+            event.notify();
+        }(event));
+        auto check = TimeChecker();
+        ensure(co_await coop::wait_for_event(event, to_us(delay_secs(3))));
+        ensure(check.test_elapsed(1));
+    }
+    // notified before waiting
+    {
+        event.notify();
+        auto check = TimeChecker();
+        ensure(co_await coop::wait_for_event(event, 0));
+        ensure(check.test_elapsed(0));
+    }
+    // the timer of the previous wait must not fire
+    co_await coop::sleep(delay_secs(3));
+}
+
+auto multi_event_timeout_test() -> coop::Async<void> {
+    struct Local {
+        static auto fn(coop::MultiEvent& event, const int timeout, std::vector<std::pair<int, bool>>& result) -> coop::Async<void> {
+            const auto ok = co_await coop::wait_for_event(event, timeout < 0 ? coop::time_infinite : to_us(delay_secs(timeout)));
+            result.emplace_back(timeout, ok);
+        }
+    };
+
+    auto& runner = *co_await coop::reveal_runner();
+    auto  event  = coop::MultiEvent();
+    auto  result = std::vector<std::pair<int, bool>>();
+    runner.push_task(Local::fn(event, 1, result));
+    runner.push_task(Local::fn(event, 3, result));
+    runner.push_task(Local::fn(event, -1, result));
+    co_await coop::sleep(delay_secs(2));
+    ensure(count_waiters(event) == 2);
+    event.notify();
+    co_await coop::yield();
+    ensure(count_waiters(event) == 0);
+    ensure((result == std::vector<std::pair<int, bool>>{{1, false}, {3, true}, {-1, true}}));
+    co_await coop::sleep(delay_secs(2));
+    ensure(result.size() == 3);
+}
+
+auto io_timeout_test() -> coop::Async<void> {
+    auto pipe = coop::Pipe();
+    {
+        auto       check  = TimeChecker();
+        const auto result = co_await coop::wait_for_file(pipe.producer(), true, false, to_us(delay_secs(1)));
+        ensure(result.timed_out && !result.read && !result.error);
+        ensure(check.test_elapsed(1));
+    }
+    {
+        auto       thread = std::thread([&]() {
+            std::this_thread::sleep_for(delay_secs(1));
+            ensure(pipe.write("", 1) == 1);
+        });
+        auto       check  = TimeChecker();
+        const auto result = co_await coop::wait_for_file(pipe.producer(), true, false, to_us(delay_secs(3)));
+        ensure(!result.timed_out && result.read);
+        ensure(check.test_elapsed(1));
+        thread.join();
+    }
+}
+
+auto deadlock_test() -> coop::Async<void> {
+    // run another runner in this task, whose task waits for an event which is never notified
+    auto runner = coop::Runner();
+    auto event  = coop::SingleEvent();
+    auto handle = coop::TaskHandle();
+    ensure(runner.push_task([](coop::SingleEvent& event) -> coop::Async<void> {
+        co_await event;
+    }(event),
+                            &handle));
+    ensure(!runner.run());
+    ensure(event.waiter != nullptr);
+    handle.cancel();
+    ensure(event.waiter == nullptr);
+    ensure(runner.run());
+    co_return;
+}
+
+auto timer_stress_test() -> coop::Async<void> {
+    struct Local {
+        static auto fn(const size_t id, const uint64_t delay, std::vector<std::pair<uint64_t, size_t>>& result) -> coop::Async<void> {
+            auto& runner = *co_await coop::reveal_runner();
+            co_await coop::sleep_us(delay);
+            // the deadline which the heap ordered this task by
+            result.emplace_back(runner.current_task->deadline, id);
+        }
+    };
+
+    // many timers with cancellation, checks the heap wakes them in deadline order
+    auto&      runner  = *co_await coop::reveal_runner();
+    auto       rng     = uint64_t(1);
+    auto       next    = [&rng]() { rng = rng * 6364136223846793005u + 1442695040888963407u; return rng >> 33; };
+    auto       result  = std::vector<std::pair<uint64_t, size_t>>();
+    auto       handles = std::vector<coop::TaskHandle>(10000);
+    const auto base    = to_us(delay_secs(1));
+    for(auto i = 0uz; i < handles.size(); i += 1) {
+        ensure(runner.push_task(Local::fn(i, base + next() % base, result), &handles[i]));
+    }
+    co_await coop::yield();
+    auto expected = std::vector<size_t>();
+    for(auto i = 0uz; i < handles.size(); i += 1) {
+        if(next() % 3 == 0) {
+            handles[i].cancel();
+        } else {
+            expected.push_back(i);
+        }
+    }
+    co_await coop::sleep(delay_secs(3));
+    ensure(std::ranges::is_sorted(result, {}, &std::pair<uint64_t, size_t>::first));
+    auto ids = std::vector<size_t>();
+    for(const auto& [deadline, id] : result) {
+        ids.push_back(id);
+    }
+    std::ranges::sort(ids);
+    ensure(ids == expected);
+}
+
 #define test(name) \
     std::pair { #name, &name##_test }
 const auto tests = std::array{
@@ -922,6 +1067,11 @@ const auto tests = std::array{
     test(exit_hook),
     test(exit_hook_cancel),
     test(exit_hook_nested),
+    test(single_event_timeout),
+    test(multi_event_timeout),
+    test(io_timeout),
+    test(deadlock),
+    test(timer_stress),
 };
 } // namespace
 
@@ -935,8 +1085,8 @@ auto main(const int argc, const char* const* argv) -> int {
 
     for(const auto [name, func] : tests) {
         std::println(R"(running test "{}")", name);
-        runner.push_task(func());
-        runner.run();
+        ensure(runner.push_task(func()));
+        ensure(runner.run());
     }
 
     std::println("running all tests at once");
@@ -946,7 +1096,7 @@ auto main(const int argc, const char* const* argv) -> int {
     for(const auto [name, func] : tests) {
         runner.push_task(func());
     }
-    runner.run();
+    ensure(runner.run());
 
     if(errors == 0) {
         std::println("pass");

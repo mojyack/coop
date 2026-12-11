@@ -10,7 +10,7 @@ struct Blocker {
     AtomicEvent       blocking_flag;
     AtomicEvent       do_unblock_event;
 
-    auto start(coop::Runner& runner) -> void;
+    auto start(coop::Runner& runner) -> bool;
     auto stop() -> void;
     auto block() -> void;
     auto unblock() -> void;

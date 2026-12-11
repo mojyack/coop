@@ -1,14 +1,36 @@
+#include "assert.hpp"
+
+#if !defined(COOP_FREESTANDING)
 #include <exception>
 #include <print>
-
-#include "assert.hpp"
+#endif
 
 #pragma push_macro("PRINT")
 #pragma push_macro("DEBUG")
 #pragma push_macro("TRACE")
 #pragma push_macro("PANIC")
 #pragma push_macro("ASSERT")
+#pragma push_macro("COOP_STRINGIFY")
+#pragma push_macro("COOP_TOSTRING")
 
+#undef COOP_STRINGIFY
+#define COOP_STRINGIFY(n) #n
+#undef COOP_TOSTRING
+#define COOP_TOSTRING(n) COOP_STRINGIFY(n)
+
+#if defined(COOP_FREESTANDING)
+#undef PRINT
+#define PRINT(...)
+
+#undef DEBUG
+#define DEBUG(...)
+
+#undef TRACE
+#define TRACE(...)
+
+#undef PANIC
+#define PANIC(...) ::coop::impl::panic(__FILE__ ":" COOP_TOSTRING(__LINE__));
+#else
 // PRINT
 #undef PRINT
 #define PRINT(...)                                                 \
@@ -40,6 +62,7 @@
         std::println(stderr, __VA_ARGS__);                                             \
         std::terminate();                                                              \
     }
+#endif
 
 #undef ASSERT
 #define ASSERT(cond, ...)                                      \

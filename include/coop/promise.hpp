@@ -1,11 +1,10 @@
 #pragma once
-#include <coroutine>
-#include <exception>
-#include <utility>
-
 #include "frame-cache.hpp"
 #include "generator.hpp"
+#include "impl/utility.hpp"
 #include "runner-pre.hpp"
+
+#include "assert-def.hpp"
 
 namespace coop {
 struct FinalAwaiter {
@@ -35,7 +34,7 @@ struct PromiseBase {
     std::coroutine_handle<> caller;         // set if this coroutine is co_awaited by another coroutine
     bool                    called = false; // resumed directly from caller's CoGenerator::await_suspend
 
-    static auto operator new(const size_t size) -> void* {
+    static auto operator new(const size_t size) noexcept -> void* {
         return impl::allocate_frame(size);
     }
 
@@ -52,7 +51,7 @@ struct PromiseBase {
     }
 
     auto unhandled_exception() -> void {
-        std::terminate();
+        PANIC("unhandled exception in coroutine");
     }
 };
 
@@ -64,13 +63,17 @@ struct Promise : PromiseBase {
         return CoGenerator(*this);
     }
 
+    static auto get_return_object_on_allocation_failure() -> CoGenerator<T> {
+        return CoGenerator<T>();
+    }
+
     auto yield_value(T data) -> std::suspend_always {
-        this->data = std::move(data);
+        this->data = impl::move(data);
         return {};
     }
 
     auto return_value(T data) -> void {
-        this->data = std::move(data);
+        this->data = impl::move(data);
     }
 };
 
@@ -80,7 +83,13 @@ struct Promise<void> : PromiseBase {
         return CoGenerator(*this);
     }
 
+    static auto get_return_object_on_allocation_failure() -> CoGenerator<void> {
+        return CoGenerator<void>();
+    }
+
     auto return_void() -> void {
     }
 };
 } // namespace coop
+
+#include "assert-undef.hpp"

@@ -1,7 +1,5 @@
 #pragma once
-#include <array>
-#include <cstddef>
-#include <new>
+#include "impl/alloc.hpp"
 
 // per-thread cache of coroutine frames
 // define COOP_NO_FRAME_CACHE to allocate every frame with the global operator new
@@ -14,6 +12,10 @@
 #endif
 #endif
 #endif
+
+#if !defined(COOP_NO_FRAME_CACHE)
+#include <array>
+#include <new>
 
 namespace coop::impl {
 // trivially destructible to avoid tls init checks on every access
@@ -61,14 +63,14 @@ inline thread_local auto frame_cache_releaser = FrameCacheReleaser();
 inline auto FrameCache::allocate(const size_t size) -> void* {
     const auto c = class_of(size);
     if(c >= classes) {
-        return ::operator new(size);
+        return ::operator new(size, std::nothrow);
     }
     if(const auto node = heads[c]; node != nullptr) {
         heads[c] = node->next;
         counts[c] -= 1;
         return node;
     }
-    return ::operator new((c + 1) * granularity);
+    return ::operator new((c + 1) * granularity, std::nothrow);
 }
 
 inline auto FrameCache::deallocate(void* const ptr, const size_t size) -> void {
@@ -117,18 +119,21 @@ inline auto FrameCache::release() -> void {
 }
 
 inline auto allocate_frame(const size_t size) -> void* {
-#if defined(COOP_NO_FRAME_CACHE)
-    return ::operator new(size);
-#else
     return frame_cache.allocate(size);
-#endif
 }
 
 inline auto deallocate_frame(void* const ptr, const size_t size) -> void {
-#if defined(COOP_NO_FRAME_CACHE)
-    ::operator delete(ptr, size);
-#else
     frame_cache.deallocate(ptr, size);
-#endif
 }
 } // namespace coop::impl
+#else
+namespace coop::impl {
+inline auto allocate_frame(const size_t size) -> void* {
+    return allocate(size);
+}
+
+inline auto deallocate_frame(void* const ptr, size_t /*size*/) -> void {
+    deallocate(ptr);
+}
+} // namespace coop::impl
+#endif

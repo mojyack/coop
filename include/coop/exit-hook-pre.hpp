@@ -1,22 +1,23 @@
 #pragma once
-#include <concepts>
-#include <utility>
-
 #include "cohandle.hpp"
 #include "generator-pre.hpp"
+#include "impl/utility.hpp"
 #include "runner-pre.hpp"
 
 namespace coop {
 template <class F>
-concept ExitHookFunction = std::invocable<F&> && std::same_as<std::invoke_result_t<F&>, CoGenerator<void>>;
+concept ExitHookFunction = requires(F& func) {
+    { func() } -> impl::SameAs<CoGenerator<void>>;
+};
 
 struct [[nodiscard]] ExitHookRegisterer {
     ExitHook* hook;
+    bool      registered = false;
 
     auto await_ready() const -> bool;
     template <CoHandleLike CoHandle>
-    auto await_suspend(CoHandle caller_task) -> bool;
-    auto await_resume() const -> void;
+    auto               await_suspend(CoHandle caller_task) -> bool;
+    [[nodiscard]] auto await_resume() const -> bool;
 
     ExitHookRegisterer(ExitHook* hook);
     ExitHookRegisterer(ExitHookRegisterer&& o);

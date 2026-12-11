@@ -1,12 +1,12 @@
 #pragma once
-#include <coroutine>
+#include "impl/coroutine.hpp"
 
 namespace coop {
 struct Runner;
 
 template <class T>
 concept CoHandleLike = requires(T handle) {
-    std::is_same_v<Runner*, decltype(handle.promise().runner)>;
-    std::is_convertible_v<T, std::coroutine_handle<>>;
+    { handle.promise().runner };
+    { handle.resume() };
 };
 } // namespace coop

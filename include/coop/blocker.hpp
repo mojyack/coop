@@ -6,8 +6,8 @@
 #include "thread-event.hpp"
 
 namespace coop {
-inline auto Blocker::start(coop::Runner& runner) -> void {
-    runner.push_task(
+inline auto Blocker::start(coop::Runner& runner) -> bool {
+    return runner.push_task(
         [](Blocker& self) -> coop::Async<void> {
             loop:
                 co_await self.do_block_event; // wait for block()

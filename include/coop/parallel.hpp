@@ -3,6 +3,8 @@
 #include "promise-pre.hpp"
 #include "runner.hpp"
 
+#include "assert-def.hpp"
+
 namespace coop {
 template <CoGeneratorLike... Generators>
 auto ParallelArgsAwaiter<Generators...>::await_ready() const -> bool {
@@ -15,7 +17,7 @@ auto ParallelArgsAwaiter<Generators...>::await_suspend(CoHandle caller_task) -> 
     auto& runner = *caller_task.promise().runner;
     std::apply(
         [&runner](auto&... generators) {
-            ([&generators, &runner]() { runner.push_task(false, false, generators.handle, nullptr); }(), ...);
+            ([&generators, &runner]() { ASSERT(runner.push_task(false, false, generators.handle, nullptr), "failed to push task"); }(), ...);
         },
         generators);
 }
@@ -45,7 +47,7 @@ template <CoHandleLike CoHandle>
 auto ParallelVecAwaiter<Generator>::await_suspend(CoHandle caller_task) -> void {
     auto& runner = *caller_task.promise().runner;
     for(auto& generator : generators) {
-        runner.push_task(false, false, generator.handle, nullptr);
+        ASSERT(runner.push_task(false, false, generator.handle, nullptr), "failed to push task");
     }
 }
 
@@ -67,3 +69,5 @@ ParallelVecAwaiter<Generator>::ParallelVecAwaiter(std::vector<Generator> generat
     : generators(std::move(generators)) {
 }
 } // namespace coop
+
+#include "assert-undef.hpp"

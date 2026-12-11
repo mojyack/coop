@@ -5,6 +5,8 @@
 #include "runner.hpp"
 #include "task-injector-pre.hpp"
 
+#include "assert-def.hpp"
+
 namespace coop {
 template <class T>
 inline auto TaskInjector::inject_task(coop::Async<T> task) -> T {
@@ -15,7 +17,7 @@ inline auto TaskInjector::inject_task(coop::Async<T> task) -> T {
     auto done = coop::AtomicEvent();
 
     blocker.block();
-    runner->push_task([](coop::Async<T> task, RetStorage& ret, coop::AtomicEvent& done) -> coop::Async<void> {
+    const auto pushed = runner->push_task([](coop::Async<T> task, RetStorage& ret, coop::AtomicEvent& done) -> coop::Async<void> {
         if constexpr(is_ret_void) {
             co_await task;
         } else {
@@ -23,6 +25,7 @@ inline auto TaskInjector::inject_task(coop::Async<T> task) -> T {
         }
         done.notify();
     }(std::move(task), ret, done));
+    ASSERT(pushed, "failed to push task");
     blocker.unblock();
 
     done.wait();
@@ -35,6 +38,8 @@ inline auto TaskInjector::inject_task(coop::Async<T> task) -> T {
 
 inline TaskInjector::TaskInjector(coop::Runner& runner)
     : runner(&runner) {
-    blocker.start(runner);
+    ASSERT(blocker.start(runner), "failed to start blocker");
 }
 } // namespace coop
+
+#include "assert-undef.hpp"

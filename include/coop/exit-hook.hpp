@@ -9,7 +9,7 @@ template <ExitHookFunction F>
 struct ExitHookFunctionImpl : ExitHook {
     F func; // kept alive until the hook finishes, since lambda coroutines refer to their captures
 
-    auto start(Runner& runner, Task& task) -> void override;
+    auto start(Runner& runner, Task& task) -> bool override;
 
     ExitHookFunctionImpl(F func);
 };
@@ -17,28 +17,28 @@ struct ExitHookFunctionImpl : ExitHook {
 struct ExitHookGeneratorImpl : ExitHook {
     CoGenerator<void> generator;
 
-    auto start(Runner& runner, Task& task) -> void override;
+    auto start(Runner& runner, Task& task) -> bool override;
 
     ExitHookGeneratorImpl(CoGenerator<void> generator);
 };
 
 template <ExitHookFunction F>
-inline auto ExitHookFunctionImpl<F>::start(Runner& runner, Task& task) -> void {
+inline auto ExitHookFunctionImpl<F>::start(Runner& runner, Task& task) -> bool {
     auto generator = func();
-    runner.push_task(task, true, generator.handle, nullptr);
+    return runner.push_task(task, true, generator.handle, nullptr);
 }
 
 template <ExitHookFunction F>
 inline ExitHookFunctionImpl<F>::ExitHookFunctionImpl(F func)
-    : func(std::move(func)) {
+    : func(impl::move(func)) {
 }
 
-inline auto ExitHookGeneratorImpl::start(Runner& runner, Task& task) -> void {
-    runner.push_task(task, true, generator.handle, nullptr);
+inline auto ExitHookGeneratorImpl::start(Runner& runner, Task& task) -> bool {
+    return runner.push_task(task, true, generator.handle, nullptr);
 }
 
 inline ExitHookGeneratorImpl::ExitHookGeneratorImpl(CoGenerator<void> generator)
-    : generator(std::move(generator)) {
+    : generator(impl::move(generator)) {
 }
 
 inline auto ExitHookRegisterer::await_ready() const -> bool {
@@ -47,11 +47,15 @@ inline auto ExitHookRegisterer::await_ready() const -> bool {
 
 template <CoHandleLike CoHandle>
 inline auto ExitHookRegisterer::await_suspend(CoHandle caller_task) -> bool {
-    caller_task.promise().runner->add_exit_hook(std::exchange(hook, nullptr));
+    if(hook != nullptr) {
+        caller_task.promise().runner->add_exit_hook(impl::exchange(hook, nullptr));
+        registered = true;
+    }
     return false; // continue without suspension
 }
 
-inline auto ExitHookRegisterer::await_resume() const -> void {
+inline auto ExitHookRegisterer::await_resume() const -> bool {
+    return registered;
 }
 
 inline ExitHookRegisterer::ExitHookRegisterer(ExitHook* const hook)
@@ -59,19 +63,23 @@ inline ExitHookRegisterer::ExitHookRegisterer(ExitHook* const hook)
 }
 
 inline ExitHookRegisterer::ExitHookRegisterer(ExitHookRegisterer&& o)
-    : hook(std::exchange(o.hook, nullptr)) {
+    : hook(impl::exchange(o.hook, nullptr)),
+      registered(o.registered) {
 }
 
 inline ExitHookRegisterer::~ExitHookRegisterer() {
-    delete hook;
+    impl::destroy(hook);
 }
 
 template <ExitHookFunction F>
 inline auto on_exit(F func) -> ExitHookRegisterer {
-    return ExitHookRegisterer(new ExitHookFunctionImpl<F>(std::move(func)));
+    return ExitHookRegisterer(impl::create<ExitHookFunctionImpl<F>>(impl::move(func)));
 }
 
 inline auto on_exit(CoGenerator<void> generator) -> ExitHookRegisterer {
-    return ExitHookRegisterer(new ExitHookGeneratorImpl(std::move(generator)));
+    if(generator.handle == nullptr) {
+        return ExitHookRegisterer(nullptr);
+    }
+    return ExitHookRegisterer(impl::create<ExitHookGeneratorImpl>(impl::move(generator)));
 }
 } // namespace coop

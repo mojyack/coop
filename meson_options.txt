@@ -1,1 +1,2 @@
 option('examples', type : 'boolean', value : false)
+option('freestanding_tests', type : 'boolean', value : false, description : 'build tests of the freestanding mode, requires submodules/nolibc++')

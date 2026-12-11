@@ -1,4 +1,5 @@
 #pragma once
+#include "impl/utility.hpp"
 #include "lock-guard-pre.hpp"
 #include "mutex.hpp"
 #include "promise.hpp"
@@ -20,12 +21,12 @@ inline auto LockGuard::unlock() -> void {
 
 inline auto LockGuard::operator=(LockGuard&& other) -> LockGuard& {
     unlock();
-    std::swap(mutex, other.mutex);
+    impl::swap(mutex, other.mutex);
     return *this;
 }
 
 inline LockGuard::LockGuard(LockGuard&& other) {
-    *this = std::move(other);
+    *this = impl::move(other);
 }
 
 inline LockGuard::~LockGuard() {

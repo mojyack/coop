@@ -26,3 +26,16 @@ if get_option('examples')
   overhead = executable('overhead', ['example/overhead.cpp'], dependencies : coop)
   benchmark('overhead', overhead)
 endif
+
+if get_option('freestanding_tests')
+  freestanding = executable('freestanding-test',
+    files(
+      'tests/freestanding.cpp',
+      'tests/noxx/malloc.cpp',
+      'tests/support.cpp',
+    ),
+    cpp_args : ['-DCOOP_FREESTANDING', '-DNOXX_TEST'],
+    include_directories : include_directories('tests'),
+  )
+  test('freestanding', freestanding)
+endif

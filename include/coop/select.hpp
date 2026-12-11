@@ -1,33 +1,37 @@
 #pragma once
-#include <array>
-
 #include "generator.hpp"
+#include "impl/utility.hpp"
 #include "promise.hpp"
 #include "runner.hpp"
 #include "single-event.hpp"
 #include "task-handle.hpp"
 
 namespace coop {
+// returns the index of the first finished task, or the number of tasks on allocation failure
 template <class... T>
-    requires(std::is_same_v<T, coop::Async<void>> && ...)
+    requires(impl::is_same<impl::RemoveReference<T>, coop::Async<void>> && ...)
 auto select(T&&... args) -> coop::Async<size_t> {
-    auto tasks         = std::array{std::forward<coop::Async<void>&&>(args)...};
-    auto handles       = std::array<coop::TaskHandle, tasks.size()>();
-    auto done          = coop::SingleEvent();
-    auto complete_task = 0uz;
-    auto task_template = [&](const size_t index) -> coop::Async<void> {
+    constexpr auto    n             = sizeof...(T);
+    coop::Async<void> tasks[n]      = {impl::forward<T>(args)...};
+    coop::TaskHandle  handles[n]    = {};
+    auto              done          = coop::SingleEvent();
+    auto              complete      = n;
+    auto              task_template = [&](const size_t index) -> coop::Async<void> {
         co_await tasks[index];
-        complete_task = index;
+        complete = index;
         done.notify();
     };
     auto& runner = *co_await coop::reveal_runner();
-    for(auto i = 0uz; i < tasks.size(); i += 1) {
-        runner.push_task(task_template(i), &handles[i]);
+    auto  pushed = 0uz;
+    while(pushed < n && runner.push_task(task_template(pushed), &handles[pushed])) {
+        pushed += 1;
     }
-    co_await done;
-    for(auto& handle : handles) {
-        handle.cancel();
+    if(pushed == n) {
+        co_await done;
     }
-    co_return complete_task;
+    for(auto i = 0uz; i < pushed; i += 1) {
+        handles[i].cancel();
+    }
+    co_return complete;
 }
 } // namespace coop

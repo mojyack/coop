@@ -1,10 +1,10 @@
 #pragma once
-#include <coroutine>
-#include <utility>
-
 #include "cohandle.hpp"
+#include "impl/utility.hpp"
 #include "promise-pre.hpp"
 #include "runner.hpp"
+
+#include "assert-def.hpp"
 
 namespace coop {
 template <class T>
@@ -23,6 +23,7 @@ struct [[nodiscard]] CoGenerator {
     // run the child in the caller's task
     template <CoHandleLike CoHandle>
     auto await_suspend(CoHandle caller_task) -> bool {
+        ASSERT(handle != nullptr, "co_await on a generator whose frame allocation failed");
         auto&      promise = handle.promise();
         const auto runner  = caller_task.promise().runner;
         promise.runner     = runner;
@@ -56,7 +57,7 @@ struct [[nodiscard]] CoGenerator {
     auto await_resume() const -> decltype(auto) {
         auto& promise = handle.promise();
         if constexpr(PromiseWithRetValue<decltype(promise)>) {
-            return std::move(handle.promise().data);
+            return impl::move(handle.promise().data);
         } else {
             return;
         }
@@ -65,7 +66,7 @@ struct [[nodiscard]] CoGenerator {
     auto operator=(CoGenerator&) -> CoGenerator& = delete;
 
     auto operator=(CoGenerator&& other) -> CoGenerator& {
-        handle = std::exchange(other.handle, nullptr);
+        handle = impl::exchange(other.handle, nullptr);
         return *this;
     }
 
@@ -74,7 +75,7 @@ struct [[nodiscard]] CoGenerator {
     CoGenerator(CoGenerator&) = delete;
 
     CoGenerator(CoGenerator&& o)
-        : handle(std::exchange(o.handle, nullptr)) {
+        : handle(impl::exchange(o.handle, nullptr)) {
     }
 
     CoGenerator(promise_type& promise)
@@ -91,3 +92,5 @@ struct [[nodiscard]] CoGenerator {
 template <class T>
 using Async = CoGenerator<T>;
 } // namespace coop
+
+#include "assert-undef.hpp"

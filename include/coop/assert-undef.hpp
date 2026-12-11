@@ -3,3 +3,5 @@
 #pragma pop_macro("TRACE")
 #pragma pop_macro("PANIC")
 #pragma pop_macro("ASSERT")
+#pragma pop_macro("COOP_TOSTRING")
+#pragma pop_macro("COOP_STRINGIFY")
